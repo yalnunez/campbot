@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LMIR Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      1.1.0
+// @version      1.1.1
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @description  LMIR Camp bot (based on SDS Heimdall v0.9.3.18) - Monitors CAMP AUX durations, Slack alerts to the Specialists and OMs channels, auto-change state (AutoClick), Missed double-check, accommodations, manual state change. Slack only. Webhooks, Slack IDs and accommodations are read from the LMIR Excel in SharePoint (nothing sensitive hardcoded).
@@ -483,7 +483,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     const AUX_THRESHOLDS = {
         'Available': 3600,          // 1:00:00 - notification only (both channels)
         'After Contact Work': 3600, // 1:00:00 - move to Offline (CAMP also shows it as "After Call Work")
-        'Missed': 30,               // 0:00:30 - move to Offline (0 Missed Contacts -> back to Available)
+        'Missed': 30,               // 0:00:30 - move to Offline (always, also with 0 Missed Contacts)
         'Break': 915,               // 0:15:15 - move to Offline
         'Break2': 915,              // 0:15:15 - move to Offline
         'Break3': 0,                // not monitored
@@ -499,6 +499,9 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     const NOTIFY_REPEAT_MS = 10 * 60 * 1000;   // notification-only alerts (Email, Available): once every 10 min per agent
 
     // States moved to Offline by AutoClick when over the limit. The rest are notification only.
+    // Missed: always moved to Offline, even with 0 Missed Contacts (set false to send 0-1 Missed back to Available)
+    const MISSED_ALWAYS_OFFLINE = true;
+
     const AUTO_OFFLINE_STATES = ['Missed', 'Break', 'Break2', 'Break3', 'Personal', 'Lunch', 'System', 'After Contact Work', 'Email'];
 
     // No automatic disconnection by schedule (LMIR has no operation-hours rule)
@@ -1665,7 +1668,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
 
                 // ===== MISSED CONDITIONAL LOGIC =====
                 if (item.state === 'Missed') {
-                    if (item.missedContacts >= 2) {
+                    if (MISSED_ALWAYS_OFFLINE || item.missedContacts >= 2) {   // LMIR: Missed -> Offline even with 0 Missed Contacts
                         const success = await changeAgentStateToOffline(freshCell, item.agentName);
                         allAlerts[item.alertIndex].action = success ? `\u{2705} Offline (Missed: ${item.missedContacts})` : '\u{274C} Failed';
                         if (success) {
@@ -1883,7 +1886,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('LMIR v1.1.0 Developed by yalnunez');
+    addStatusMessage('LMIR v1.1.1 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
