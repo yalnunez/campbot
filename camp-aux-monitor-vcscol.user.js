@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDS Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      0.9.3.23
+// @version      0.9.3.25
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-vcscol.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-vcscol.user.js
 // @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh / remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration)
@@ -460,7 +460,7 @@ function writeMovementToExcel(agentLogin, fromState, toState, action, team, dura
                   String(colombiaTime.getMinutes()).padStart(2, '0') + ':' +
                   String(colombiaTime.getSeconds()).padStart(2, '0') + ' ' + ampm;
 
-    var om = TM_TO_OM[(team || '').trim().toLowerCase()] || 'N/A';
+    var om = TM_TO_OM[(team || '').trim().toLowerCase()] || TM_TO_OM[normalizeTeamName(team || '')] || 'N/A';   // v0.9.3.24
 
     // Paso 1: Obtener Request Digest del site personal
     gmRequest({
@@ -900,7 +900,7 @@ initializeWebhooks().then(function(ready) {
                     if (success) {
                         movedCount++;
                         logDisconnection(agentLogin, massState, currentState, massLabel, BOT_OPERATOR);
-                        sendMovementLog(agentLogin, currentState, massState, massLabel, BOT_OPERATOR);
+                        sendMovementLog(agentLogin, currentState, massState, massLabel, cells[idx.team].textContent.trim());   // v0.9.3.24: CAMP team
                         addStatusMessage(`\u{2705} ${agentLogin} \u{2192} ${massState}`);
                     } else {
                         failedCount++;
@@ -945,6 +945,7 @@ initializeWebhooks().then(function(ready) {
         const rows = table.querySelectorAll('tbody tr');
         let targetCell = null;
         let agentFullName = '';
+        let moveTeam = 'N/A', moveFrom = 'Manual';   // v0.9.3.24
 
         for (const row of rows) {
             const cells = row.querySelectorAll('td');
@@ -954,6 +955,8 @@ initializeWebhooks().then(function(ready) {
                 if (agentLogin === login) {
                     targetCell = cells[idx.state];
                     agentFullName = agentText;
+                    moveTeam = idx.team !== -1 ? cells[idx.team].textContent.trim() : 'N/A';   // v0.9.3.24
+                    moveFrom = targetCell.textContent.trim() || 'Manual';
                     break;
                 }
             }
@@ -969,7 +972,7 @@ initializeWebhooks().then(function(ready) {
         if (success) {
             addStatusMessage(`\u{2705} ${login} \u{2192} ${targetState}`);
             logDisconnection(login, targetState, 'Manual', targetState, BOT_OPERATOR);
-            sendMovementLog(login, 'Manual', targetState, 'Manual Change', BOT_OPERATOR);
+            sendMovementLog(login, moveFrom, targetState, 'Manual Change', moveTeam);   // v0.9.3.24
             manualInput.value = '';
 
             // Enviar alerta al OM del operador
@@ -1267,7 +1270,7 @@ initializeWebhooks().then(function(ready) {
     const EMAIL_LONG_SINGLE_THRESHOLD = 1200;    // 0:20:00 Email-Contact Duration with 1 active Email (v0.9.3.20)
     const EMAIL_LONG_MULTI_THRESHOLD = 2400;     // 0:40:00 Email-Contact Duration with 2 active Emails (v0.9.3.20)
     const EMAIL_LONG_TRIPLE_THRESHOLD = 3600;    // 1:00:00 Email-Contact Duration with 3+ active Emails (v0.9.3.20)
-    const LONG_ALERT_REPEAT_SECONDS = 300;       // 0:05:00 reminder per agent (On Contact + long Email)
+    const LONG_ALERT_REPEAT_SECONDS = 600;       // 0:10:00 reminder per agent (all alert-only states + long Email) v0.9.3.25
     const HD_CB_SHEET = atob('VGhyZXNob2xkcw==');
     const HD_CB_CACHE_KEY = 'cached_cfgb_v1';
     const HD_REQUIRED_AUX = ['Available', 'Meeting', 'Training', 'Project', 'Missed', 'Email', 'Break', 'Break2', 'Break3', 'Personal', 'Lunch', 'System', 'On Contact', 'UpcomingOffline'];
@@ -2912,23 +2915,26 @@ ${rows}`;
             addStatusMessage(`\u{2139}\u{FE0F} ${stateChangeQueue.length} violation(s) - AutoClick OFF`);
         }
 
-        // ===== v0.9.3.18: ON CONTACT ALERT EVERY 5 MIN (replaces alternating cycles) =====
+        // ===== v0.9.3.25: ALERT-ONLY STATES EVERY 10 MIN (On Contact, Available, Meeting, Training, Project, no-disconnect agents) =====
         // First alert at once; same agent again every ON_CONTACT_REPEAT_MS while still over the limit.
         // Back under the limit (not in this cycle's violations) -> forgotten, next long contact alerts at once.
+        // v0.9.3.25: same rule for EVERY alert-only violation (action 'N/A' = not disconnected), key = agent|state
         let filteredAlerts = [];
         const ocNow = Date.now();
-        Object.keys(onContactLastAlert).forEach(a => { if (!currentOnContactViolations.has(a)) delete onContactLastAlert[a]; });
+        const notifyKeysNow = new Set(allAlerts.filter(a => a.action === 'N/A').map(a => a.agent + '|' + a.state));
+        Object.keys(onContactLastAlert).forEach(k => { if (!notifyKeysNow.has(k)) delete onContactLastAlert[k]; });
 
         for (const alert of allAlerts) {
-            if (alert.state === 'On Contact') {
-                const last = onContactLastAlert[alert.agent] || 0;
+            if (alert.action === 'N/A') {
+                const key = alert.agent + '|' + alert.state;
+                const last = onContactLastAlert[key] || 0;
                 if (ocNow - last < ON_CONTACT_REPEAT_MS) {
-                    debugLog(`On Contact SKIP: ${alert.agent} (alerted ${Math.round((ocNow - last) / 1000)}s ago)`);
+                    debugLog(`Alert-only SKIP: ${key} (alerted ${Math.round((ocNow - last) / 1000)}s ago)`);
                     continue;
                 }
-                onContactLastAlert[alert.agent] = ocNow;
+                onContactLastAlert[key] = ocNow;
                 filteredAlerts.push(alert);
-                debugLog(`On Contact SEND: ${alert.agent}`);
+                debugLog(`Alert-only SEND: ${key}`);
             } else {
                 filteredAlerts.push(alert);
             }
@@ -2940,12 +2946,12 @@ ${rows}`;
             sessionCounters.totalManagerAlerts++;
             const skipped = allAlerts.length - filteredAlerts.length;
             if (skipped > 0) {
-                addStatusMessage(`\u{1F6A8} ${filteredAlerts.length} violation(s) alerted (${skipped} On Contact waiting 5-min reminder)`);
+                addStatusMessage(`\u{1F6A8} ${filteredAlerts.length} violation(s) alerted (${skipped} alert-only waiting 10-min reminder)`);
             } else {
                 addStatusMessage(`\u{1F6A8} ${filteredAlerts.length} violation(s) found`);
             }
         } else if (allAlerts.length > 0) {
-            addStatusMessage(`\u{2139}\u{FE0F} ${allAlerts.length} violation(s) - all On Contact waiting 5-min reminder`);
+            addStatusMessage(`\u{2139}\u{FE0F} ${allAlerts.length} violation(s) - all alert-only waiting 10-min reminder`);
         } else {
             addStatusMessage('\u{2705} No violations');
         }
@@ -2978,7 +2984,7 @@ ${rows}`;
     //   1 active Email   and duration > 0:20:00  -> alert to the OM webhook (v0.9.3.20)
     //   2 active Emails  and duration > 0:40:00  -> alert to the OM webhook
     //   3+ active Emails and duration > 1:00:00  -> alert to the OM webhook
-    // 0 active is ignored (CAMP shows 00:00:00). Same agent is re-alerted every 5 min while still over the limit.
+    // 0 active is ignored (CAMP shows 00:00:00). Same agent is re-alerted every 10 min while still over the limit.
     const EMAIL_LONG_REPEAT_MS = LONG_ALERT_REPEAT_SECONDS * 1000;  // reminder interval per agent
     let emailLongLastAlert = {};                 // agent -> ms of last alert
     let emailLongColsWarned = false;
@@ -3316,7 +3322,7 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('v0.9.3.23 Developed by yalnunez');
+    addStatusMessage('v0.9.3.25 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
