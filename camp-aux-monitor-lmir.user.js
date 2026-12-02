@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LMIR Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      1.1.3
+// @version      1.1.6
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @description  LMIR Camp bot (based on SDS Heimdall v0.9.3.18) - Monitors CAMP AUX durations, Slack alerts to the Specialists and OMs channels, auto-change state (AutoClick), Missed double-check, accommodations, manual state change. Slack only. Webhooks, Slack IDs and accommodations are read from the LMIR Excel in SharePoint (nothing sensitive hardcoded).
@@ -396,7 +396,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
                     if (success) {
                         movedCount++;
                         logDisconnection(agentLogin, massState, currentState, massLabel, BOT_OPERATOR);
-                        sendMovementLog(agentLogin, currentState, massState, massLabel, BOT_OPERATOR);
+                        sendMovementLog(agentLogin, currentState, massState, massLabel, cells[idx.team].textContent.trim());
                         addStatusMessage(`\u{2705} ${agentLogin} \u{2192} ${massState}`);
                     } else {
                         failedCount++;
@@ -428,6 +428,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
         const rows = table.querySelectorAll('tbody tr');
         let targetCell = null;
         let agentFullName = '';
+        let lmirManualTeam = 'N/A', lmirManualFrom = 'Manual';
 
         for (const row of rows) {
             const cells = row.querySelectorAll('td');
@@ -437,6 +438,8 @@ function slackTime() { return new Date().toLocaleTimeString(); }
                 if (agentLogin === login) {
                     targetCell = cells[idx.state];
                     agentFullName = agentText;
+                    lmirManualTeam = idx.team !== -1 ? cells[idx.team].textContent.trim() : 'N/A';
+                    lmirManualFrom = targetCell.textContent.trim();
                     break;
                 }
             }
@@ -452,7 +455,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
         if (success) {
             addStatusMessage(`\u{2705} ${login} \u{2192} ${targetState}`);
             logDisconnection(login, targetState, 'Manual', targetState, BOT_OPERATOR);
-            sendMovementLog(login, 'Manual', targetState, 'Manual Change', BOT_OPERATOR);
+            sendMovementLog(login, lmirManualFrom, targetState, 'Manual Change', lmirManualTeam);
             manualInput.value = '';
 
             slackPost(OMS_WEBHOOK, ':gear: *Manual state change*\n*' + slackEsc(BOT_OPERATOR) + '* moved *' + slackEsc(slackLogin(login)) + '* to *' + slackEsc(targetState) + '* manually.\nTime: ' + slackTime());
@@ -484,7 +487,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     // ╚══════════════════════════════════════════════════════════════╝
     const AUX_THRESHOLDS = {
         'Available': 3600,          // 1:00:00 - notification only (both channels)
-        'After Contact Work': 3600, // 1:00:00 - move to Offline (CAMP also shows it as "After Call Work")
+        'After Contact Work': 3600, // 1:00:00 - notification only, NOT moved to Offline (v1.1.6; CAMP also shows it as "After Call Work")
         'Missed': 30,               // 0:00:30 - move to Offline (always, also with 0 Missed Contacts)
         'Break': 915,               // 0:15:15 - move to Offline
         'Break2': 915,              // 0:15:15 - move to Offline
@@ -498,13 +501,13 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     // Email: notification from 30 min (both channels, repeated every 10 min), moved to Offline after 60 min
     const EMAIL_NOTIFY_THRESHOLD = 1800;    // 0:30:00
     const EMAIL_OFFLINE_THRESHOLD = 3600;   // 1:00:00
-    const NOTIFY_REPEAT_MS = 10 * 60 * 1000;   // notification-only alerts (Email, Available): once every 10 min per agent
+    const NOTIFY_REPEAT_MS = 10 * 60 * 1000;   // notification-only alerts (Email, Available, After Contact Work): once every 10 min per agent
 
     // States moved to Offline by AutoClick when over the limit. The rest are notification only.
     // Missed: always moved to Offline, even with 0 Missed Contacts (set false to send 0-1 Missed back to Available)
     const MISSED_ALWAYS_OFFLINE = true;
 
-    const AUTO_OFFLINE_STATES = ['Missed', 'Break', 'Break2', 'Break3', 'Personal', 'Lunch', 'System', 'After Contact Work', 'Email'];
+    const AUTO_OFFLINE_STATES = ['Missed', 'Break', 'Break2', 'Break3', 'Personal', 'Lunch', 'System', 'Email'];   // v1.1.6: After Contact Work = notification only
 
     // No automatic disconnection by schedule (LMIR has no operation-hours rule)
     const OPERATION_HOURS = null;
@@ -789,13 +792,12 @@ function slackTime() { return new Date().toLocaleTimeString(); }
             '• Failed attempts: ' + sessionCounters.totalFailed + '\n' +
             '• Unconfirmed moves: ' + (sessionCounters.totalUnconfirmed || 0) + '\n' +
             '• OM alerts sent: ' + sessionCounters.totalManagerAlerts;
-        if (disconnectionLog.length) {
-            t += '\n*Events:*\n' + disconnectionLog.slice(-40).map(e => '• ' + e.time + ' ' + slackEsc(e.agent) + ' | ' + slackEsc(e.state) + ' | ' + slackEsc(e.duration) + ' | ' + slackEsc(e.action)).join('\n');
-            if (disconnectionLog.length > 40) t += '\n(' + (disconnectionLog.length - 40) + ' earlier events not shown)';
-        }
+        // v1.1.4: the per-movement list is no longer posted to Slack; movements go to the SharePoint list LMIR_Heimdall_Movements_Log
         return t;
     }
     function sendLogToWebhook(viaBeacon) {
+        // v1.1.5: no session summary is posted to Slack when the bot stops (counters stay in the panel)
+        debugLog(sessionLogText()); return;
         if (sessionLogSent) return;
         if (disconnectionLog.length === 0 && sessionCounters.totalDisconnected === 0 && sessionCounters.totalManagerAlerts === 0) return;
         sessionLogSent = true;
@@ -1776,9 +1778,46 @@ function slackTime() { return new Date().toLocaleTimeString(); }
         slackPost(SPECIALISTS_WEBHOOK, ':large_yellow_circle: *You were moved to Available* after a Missed Contact. Make sure you are ready to take contacts; if it happens again you will be moved to *Offline*.\n' + lmirAuxTable(alerts, false) + '\n' + lmirCc(alerts));
     }
 
-    // movements are not stored anywhere for LMIR (nothing stored); they appear in the panel and in the session summary
+    // v1.1.4: every movement is written to the SharePoint list LMIR_Heimdall_Movements_Log (site Yalnunez), same as SDS/Stores.
+    // Columns: Date(Title) | Time | Specialist(Agent) | OM(Team = team as shown in CAMP) | From | To | Duration | Action | BotOperator
+    var LMIR_SP_SITE = 'https://amazon.sharepoint.com/sites/Yalnunez';
+    var LMIR_MOVES_LIST = 'LMIR_Heimdall_Movements_Log';
+    var LMIR_MOVES_TYPE = 'SP.Data.LMIR_x005f_Heimdall_x005f_Movements_x005f_LogListItem';
+    function lmirColombiaStamp() {
+        const now = new Date();
+        const co = new Date(now.getTime() + (now.getTimezoneOffset() - 300) * 60000);
+        const p2 = n => String(n).padStart(2, '0');
+        let h = co.getHours(); const ampm = h >= 12 ? 'PM' : 'AM'; h = h % 12; if (h === 0) h = 12;
+        return { date: co.getFullYear() + '-' + p2(co.getMonth() + 1) + '-' + p2(co.getDate()), time: p2(h) + ':' + p2(co.getMinutes()) + ':' + p2(co.getSeconds()) + ' ' + ampm };
+    }
     function sendMovementLog(agentLogin, fromState, toState, action, team, duration) {
         debugLog('Movement: ' + agentLogin + ' ' + fromState + ' -> ' + toState + ' (' + action + ')');
+        const st = lmirColombiaStamp();
+        const item = {
+            '__metadata': { 'type': LMIR_MOVES_TYPE },
+            'Title': st.date, 'Time': st.time, 'Agent': String(agentLogin || ''), 'Team': String(team || 'N/A'),
+            'From': String(fromState || ''), 'To': String(toState || ''), 'Duration': String(duration || 'N/A'),
+            'Action': String(action || ''), 'BotOperator': String(BOT_OPERATOR || '')
+        };
+        gmRequest({
+            method: 'POST', url: LMIR_SP_SITE + '/_api/contextinfo', headers: { 'Accept': 'application/json;odata=verbose' },
+            onload: function (d) {
+                let digest = '';
+                try { if (d.status === 200) digest = JSON.parse(d.responseText).d.GetContextWebInformation.FormDigestValue; } catch (e) { }
+                if (!digest) { reportBg('\u{274C} Movements log: SharePoint digest failed (HTTP ' + d.status + '); open SharePoint in another tab'); return; }
+                gmRequest({
+                    method: 'POST', url: LMIR_SP_SITE + "/_api/web/lists/getbytitle('" + LMIR_MOVES_LIST + "')/items",
+                    headers: { 'Content-Type': 'application/json;odata=verbose', 'Accept': 'application/json;odata=verbose', 'X-RequestDigest': digest },
+                    data: JSON.stringify(item),
+                    onload: function (r) {
+                        if (r.status >= 200 && r.status < 300) debugLog('SP list log: ' + agentLogin + ' ' + fromState + ' -> ' + toState);
+                        else reportBg('\u{274C} Movements log: SharePoint list write HTTP ' + r.status, r.responseText ? r.responseText.substring(0, 300) : '');
+                    },
+                    onerror: function () { reportBg('\u{274C} Movements log: SharePoint list network error'); }
+                });
+            },
+            onerror: function () { reportBg('\u{274C} Movements log: SharePoint digest network error'); }
+        });
     }
     // ===== EVENT LISTENERS =====
 
@@ -1889,7 +1928,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('LMIR v1.1.3 Developed by yalnunez');
+    addStatusMessage('LMIR v1.1.6 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
