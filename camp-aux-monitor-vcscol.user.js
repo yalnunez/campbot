@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDS Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      0.9.3.22
+// @version      0.9.3.23
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-vcscol.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-vcscol.user.js
 // @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh / remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration)
@@ -49,7 +49,21 @@
     // ===== v0.9.3.21: CHIME OR SLACK BY WEBHOOK URL =====
     // Messages are written in Chime format ({Content: '/md ...'}). For a hooks.slack.com URL they are converted here.
     // v0.9.3.22: Slack mention added to the '@operator @team' line: '<!here>' = active members, '<!channel>' = everyone, '' = none
-    var SLACK_GROUP_MENTION = '<!channel>';
+    var SLACK_GROUP_MENTION = '';   // v0.9.3.23: no @channel; people are mentioned with their Slack ID
+    // v0.9.3.23: login -> Slack member ID, from the Excel tab 'Slack_IDs' (A = login, B = Slack ID)
+    var SLACK_IDS = {};
+    try { SLACK_IDS = JSON.parse(GM_getValue('cached_SLACK_IDS', '{}')) || {}; } catch (e) { SLACK_IDS = {}; }
+    function hdLoadSlackIds(workbook) {
+        const ws = workbook && workbook.Sheets && workbook.Sheets['Slack_IDs'];
+        if (!ws) return;   // tab missing: keep the IDs already known (mentions stay @login)
+        const m = {};
+        XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }).forEach(function (r) {
+            const l = String(r[0] || '').trim().toLowerCase().replace(/@amazon.*$/, ''), id = String(r[1] || '').trim();
+            if (/^[a-z][a-z0-9]{1,29}$/.test(l) && /^[UW][A-Z0-9]{6,}$/.test(id)) m[l] = id;
+        });
+        SLACK_IDS = m; GM_setValue('cached_SLACK_IDS', JSON.stringify(m));
+        console.log('[Heimdall] Slack IDs loaded: ' + Object.keys(m).length);
+    }
     function hdIsSlack(url) { return /^https:\/\/hooks\.slack\.com\//i.test(String(url || '')); }
     function hdChimeToSlack(content) {
         let t = String(content == null ? '' : content).replace(/^\/md\s*\n?/, '');
@@ -57,7 +71,10 @@
         const lines = t.split('\n'), out = [];
         for (let i = 0; i < lines.length; i++) {
             if (!/^\s*\|.*\|\s*$/.test(lines[i])) {
-                if (SLACK_GROUP_MENTION && /^\s*@[a-z][a-z0-9]{1,29}(\s+@[a-z][a-z0-9]{1,29})*\s*$/.test(lines[i])) { out.push(SLACK_GROUP_MENTION + ' ' + esc(lines[i].trim())); continue; }   // v0.9.3.22
+                if (/^\s*@[a-z][a-z0-9]{1,29}(\s+@[a-z][a-z0-9]{1,29})*\s*$/.test(lines[i])) {   // v0.9.3.23: mentions line -> Slack IDs
+                    const who = lines[i].trim().split(/\s+/).map(t => { const id = SLACK_IDS[t.substring(1)]; return id ? '<@' + id + '>' : esc(t); }).join(' ');
+                    out.push((SLACK_GROUP_MENTION ? SLACK_GROUP_MENTION + ' ' : '') + who); continue;
+                }
                 out.push(esc(lines[i]).replace(/\*\*(.+?)\*\*/g, '*$1*')); continue;
             }
             const rows = [];
@@ -205,6 +222,8 @@ function downloadAndParseExcel(resolve, reject) {
                     var rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
 
                     parseWebhookData(rows);
+
+                    try { hdLoadSlackIds(workbook); } catch (e) { console.warn("[Heimdall] Slack_IDs tab unreadable", e); }   // v0.9.3.23
                     hdLoadCfgB(workbook);
                     webhooksLoaded = true;
                     lastWebhookLoad = Date.now();
@@ -3297,7 +3316,7 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('v0.9.3.22 Developed by yalnunez');
+    addStatusMessage('v0.9.3.23 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
