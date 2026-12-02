@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stores VCSCOL Camp bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      0.9.3.21
+// @version      0.9.3.22
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-stores-vcscol.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-stores-vcscol.user.js
 // @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh/ remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration)
@@ -47,13 +47,18 @@
     }
     // ===== v0.9.3.21: CHIME OR SLACK BY WEBHOOK URL =====
     // Messages are written in Chime format ({Content: '/md ...'}). For a hooks.slack.com URL they are converted here.
+    // v0.9.3.22: Slack mention added to the '@operator @team' line: '<!here>' = active members, '<!channel>' = everyone, '' = none
+    var SLACK_GROUP_MENTION = '<!channel>';
     function hdIsSlack(url) { return /^https:\/\/hooks\.slack\.com\//i.test(String(url || '')); }
     function hdChimeToSlack(content) {
         let t = String(content == null ? '' : content).replace(/^\/md\s*\n?/, '');
         const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');   // after aligning columns
         const lines = t.split('\n'), out = [];
         for (let i = 0; i < lines.length; i++) {
-            if (!/^\s*\|.*\|\s*$/.test(lines[i])) { out.push(esc(lines[i]).replace(/\*\*(.+?)\*\*/g, '*$1*')); continue; }
+            if (!/^\s*\|.*\|\s*$/.test(lines[i])) {
+                if (SLACK_GROUP_MENTION && /^\s*@[a-z][a-z0-9]{1,29}(\s+@[a-z][a-z0-9]{1,29})*\s*$/.test(lines[i])) { out.push(SLACK_GROUP_MENTION + ' ' + esc(lines[i].trim())); continue; }   // v0.9.3.22
+                out.push(esc(lines[i]).replace(/\*\*(.+?)\*\*/g, '*$1*')); continue;
+            }
             const rows = [];
             while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
                 const cells = lines[i].trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim().replace(/\*\*/g, ''));
@@ -3300,7 +3305,7 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('v0.9.3.21 Developed by yalnunez');
+    addStatusMessage('v0.9.3.22 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
