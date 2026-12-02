@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LMIR Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      1.1.2
+// @version      1.1.3
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @description  LMIR Camp bot (based on SDS Heimdall v0.9.3.18) - Monitors CAMP AUX durations, Slack alerts to the Specialists and OMs channels, auto-change state (AutoClick), Missed double-check, accommodations, manual state change. Slack only. Webhooks, Slack IDs and accommodations are read from the LMIR Excel in SharePoint (nothing sensitive hardcoded).
@@ -95,6 +95,8 @@ var LMIR_FILE_ID = '8deb6c0a-30e9-469e-bd17-870b4fd2f211';   // read by file id:
 var EXCEL_DIRECT_URL = 'https://amazon.sharepoint.com/sites/SDSColombia/_layouts/15/doc.aspx?sourcedoc={8deb6c0a-30e9-469e-bd17-870b4fd2f211}&action=edit';
 var EXCEL_DOWNLOAD_URL = "https://amazon.sharepoint.com/sites/SDSColombia/_api/web/GetFileById('" + LMIR_FILE_ID + "')/$value";
 var LMIR_SHEET = 'LMIR_Config';
+// Mention at the start of the OMs alerts: '<!here>' = active members, '<!channel>' = everyone, '' = none
+var OMS_MENTION = '<!channel>';
 var SPECIALISTS_WEBHOOK = '';   // agents channel (from Excel)
 var OMS_WEBHOOK = '';           // managers channel (from Excel)
 var SLACK_USER_IDS = {};        // login -> Slack member ID (from Excel); not listed = plain @login (no ping)
@@ -1753,13 +1755,13 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     function sendNotifyAlerts(alerts) {
         const table = lmirAuxTable(alerts, false);
         const body = table + '\n' + lmirCc(alerts);
-        slackPost(OMS_WEBHOOK, ':bell: *AUX duration notification* - ' + slackTime() + ' (Bot: ' + slackEsc(BOT_OPERATOR) + ')\nThese Specialists are over the notification limit (no state change):\n' + table);   // OMs: no cc
+        slackPost(OMS_WEBHOOK, (OMS_MENTION ? OMS_MENTION + ' ' : '') + ':bell: *AUX duration notification* - ' + slackTime() + ' (Bot: ' + slackEsc(BOT_OPERATOR) + ')\nThese Specialists are over the notification limit (no state change):\n' + table);   // OMs: no cc
         slackPost(SPECIALISTS_WEBHOOK, ':bell: *Reminder* - ' + slackTime() + '\nYou have been in this state longer than expected. Please review it and move to the right state:\n' + body +
             (alerts.some(a => a.state === 'Email') ? '\n_Email: after ' + formatSeconds(EMAIL_OFFLINE_THRESHOLD) + ' the bot moves you to Offline._' : ''));
     }
     // over the limit in an AUTO_OFFLINE state -> OMs (with the action taken)
     function sendManagersAlert(alerts) {
-        slackPost(OMS_WEBHOOK, ':rotating_light: *AUX duration alerts* - ' + slackTime() + ' (Bot: ' + slackEsc(BOT_OPERATOR) + ')\nHigh AUX usage or Missed Contact detected for these Specialists:\n' + lmirAuxTable(alerts, true));   // OMs: no cc
+        slackPost(OMS_WEBHOOK, (OMS_MENTION ? OMS_MENTION + ' ' : '') + ':rotating_light: *AUX duration alerts* - ' + slackTime() + ' (Bot: ' + slackEsc(BOT_OPERATOR) + ')\nHigh AUX usage or Missed Contact detected for these Specialists:\n' + lmirAuxTable(alerts, true));   // OMs: no cc
     }
     // moved to Offline -> Specialists
     function sendSpecialistsOffline(alerts) {
@@ -1887,7 +1889,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('LMIR v1.1.2 Developed by yalnunez');
+    addStatusMessage('LMIR v1.1.3 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
