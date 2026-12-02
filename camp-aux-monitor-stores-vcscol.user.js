@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Stores VCSCOL Camp bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      0.9.3.18
+// @version      0.9.3.21
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-stores-vcscol.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-stores-vcscol.user.js
 // @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh/ remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration)
@@ -13,6 +13,7 @@
 // @grant        GM_setValue
 // @grant        GM_openInTab
 // @connect      hooks.chime.aws
+// @connect      hooks.slack.com
 // @connect      amazon.sharepoint.com
 // @connect      cdn.sheetjs.com
 // @noframes
@@ -44,6 +45,40 @@
         console.error('[Heimdall] ' + message, ...details);
         uiWarn(message);
     }
+    // ===== v0.9.3.21: CHIME OR SLACK BY WEBHOOK URL =====
+    // Messages are written in Chime format ({Content: '/md ...'}). For a hooks.slack.com URL they are converted here.
+    function hdIsSlack(url) { return /^https:\/\/hooks\.slack\.com\//i.test(String(url || '')); }
+    function hdChimeToSlack(content) {
+        let t = String(content == null ? '' : content).replace(/^\/md\s*\n?/, '');
+        const esc = x => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');   // after aligning columns
+        const lines = t.split('\n'), out = [];
+        for (let i = 0; i < lines.length; i++) {
+            if (!/^\s*\|.*\|\s*$/.test(lines[i])) { out.push(esc(lines[i]).replace(/\*\*(.+?)\*\*/g, '*$1*')); continue; }
+            const rows = [];
+            while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+                const cells = lines[i].trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim().replace(/\*\*/g, ''));
+                if (!cells.every(c => /^:?-{2,}:?$/.test(c))) rows.push(cells);
+                i++;
+            }
+            i--;
+            const n = Math.max.apply(null, rows.map(r => r.length));
+            const w = []; for (let c = 0; c < n; c++) w[c] = Math.max.apply(null, rows.map(r => (r[c] || '').length));
+            out.push('```\n' + rows.map(r => { const x = []; for (let c = 0; c < n; c++) x.push(c === n - 1 ? (r[c] || '') : (r[c] || '').padEnd(w[c] + 2)); return esc(x.join('').replace(/\s+$/, '')); }).join('\n') + '\n```');
+        }
+        return out.join('\n');
+    }
+    // body for a webhook: Chime JSON string -> Slack JSON string when the URL is Slack
+    function hdWebhookBody(url, data) {
+        if (!hdIsSlack(url) || typeof data !== 'string') return data;
+        try { const o = JSON.parse(data); if (o && typeof o.Content === 'string' && o.text === undefined) return JSON.stringify({ text: hdChimeToSlack(o.Content) }); } catch (e) { /* not JSON: leave it */ }
+        return data;
+    }
+    // tab-close send: Slack needs a form-encoded payload (no CORS preflight)
+    function hdBeacon(url, content) {
+        if (!url || !navigator.sendBeacon) return false;
+        if (hdIsSlack(url)) return navigator.sendBeacon(url, new Blob(['payload=' + encodeURIComponent(JSON.stringify({ text: hdChimeToSlack(content) }))], { type: 'application/x-www-form-urlencoded' }));
+        return navigator.sendBeacon(url, new Blob([JSON.stringify({ Content: content })], { type: 'text/plain;charset=UTF-8' }));
+    }
     function gmRequest(opts) {
         let done = false;
         let hardTimer = null;
@@ -61,6 +96,7 @@
         }
         const timeoutMs = opts.timeout || GM_REQUEST_TIMEOUT_MS;
         const wrapped = Object.assign({}, opts, {
+            data: hdWebhookBody(opts.url, opts.data),   // v0.9.3.21: Slack or Chime by URL
             timeout: timeoutMs,
             onload: (r) => finish(opts.onload, r),
             onerror: (e) => finish(opts.onerror, e),
@@ -1206,8 +1242,9 @@ initializeWebhooks().then(function(ready) {
     // ║   v0.9.3.17: CONFIG CONSISTENCY                               ║
     // ╚══════════════════════════════════════════════════════════════╝
     // v0.9.3.18: long-contact limits (also rows in the Excel 'Thresholds' sheet). Declared here, before any compliance check.
-    const EMAIL_LONG_SINGLE_THRESHOLD = 900;     // 0:15:00 Email-Contact Duration with 1 active Email
-    const EMAIL_LONG_MULTI_THRESHOLD = 1800;     // 0:30:00 Email-Contact Duration with 2+ active Emails
+    const EMAIL_LONG_SINGLE_THRESHOLD = 1200;    // 0:20:00 Email-Contact Duration with 1 active Email (v0.9.3.20)
+    const EMAIL_LONG_MULTI_THRESHOLD = 2400;     // 0:40:00 Email-Contact Duration with 2 active Emails (v0.9.3.20)
+    const EMAIL_LONG_TRIPLE_THRESHOLD = 3600;    // 1:00:00 Email-Contact Duration with 3+ active Emails (v0.9.3.20)
     const LONG_ALERT_REPEAT_SECONDS = 300;       // 0:05:00 reminder per agent (On Contact + long Email)
     const HD_CB_SHEET = atob('VGhyZXNob2xkcw==');
     const HD_CB_CACHE_KEY = 'cached_cfgb_v1';
@@ -1215,7 +1252,7 @@ initializeWebhooks().then(function(ready) {
     const HD_SCALARS = ['PWD_BREAK_THRESHOLD', 'ACCOMMODATION_BREAK1_THRESHOLD', 'ACCOMMODATION_BREAK2_THRESHOLD', 'ACCOMMODATION_BREAK3_THRESHOLD',
         'ACCOMMODATION_PERSONAL_THRESHOLD', 'NEW_HIRE_ON_CONTACT_THRESHOLD', 'EMAIL_EXTENDED_THRESHOLD', 'UPCOMING_OFFLINE_EXTENDED_THRESHOLD'];
     // v0.9.3.18: optional keys: checked only when the Excel has them (so the Excel can be updated after every bot is on .18)
-    const HD_SCALARS_OPT = ['EMAIL_LONG_SINGLE_THRESHOLD', 'EMAIL_LONG_MULTI_THRESHOLD', 'LONG_ALERT_REPEAT_SECONDS'];
+    const HD_SCALARS_OPT = ['EMAIL_LONG_SINGLE_THRESHOLD', 'EMAIL_LONG_MULTI_THRESHOLD', 'EMAIL_LONG_TRIPLE_THRESHOLD', 'LONG_ALERT_REPEAT_SECONDS'];
     const HD_LISTS_IN_SCRIPT = ['NEW_HIRE_TMS', 'EMAIL_EXTENDED_TMS', 'UPCOMING_OFFLINE_EXTENDED_TMS', 'AUTO_OFFLINE_STATES', 'NO_DISCONNECT_AGENTS'];
     const HD_OPERATION = { OPERATION_START_HOUR: ['startHour', 23], OPERATION_START_MINUTE: ['startMinute', 59], OPERATION_END_HOUR: ['endHour', 23],
         OPERATION_END_MINUTE: ['endMinute', 59], OPERATION_GRACE_MINUTES: ['graceMinutes', 240] };
@@ -1248,7 +1285,7 @@ initializeWebhooks().then(function(ready) {
         o.NEW_HIRE_ON_CONTACT_THRESHOLD = NEW_HIRE_ON_CONTACT_THRESHOLD;
         o.EMAIL_EXTENDED_THRESHOLD = EMAIL_EXTENDED_THRESHOLD;
         o.UPCOMING_OFFLINE_EXTENDED_THRESHOLD = UPCOMING_OFFLINE_EXTENDED_THRESHOLD;
-        const opt = { EMAIL_LONG_SINGLE_THRESHOLD: EMAIL_LONG_SINGLE_THRESHOLD, EMAIL_LONG_MULTI_THRESHOLD: EMAIL_LONG_MULTI_THRESHOLD, LONG_ALERT_REPEAT_SECONDS: LONG_ALERT_REPEAT_SECONDS };
+        const opt = { EMAIL_LONG_SINGLE_THRESHOLD: EMAIL_LONG_SINGLE_THRESHOLD, EMAIL_LONG_MULTI_THRESHOLD: EMAIL_LONG_MULTI_THRESHOLD, EMAIL_LONG_TRIPLE_THRESHOLD: EMAIL_LONG_TRIPLE_THRESHOLD, LONG_ALERT_REPEAT_SECONDS: LONG_ALERT_REPEAT_SECONDS };
         const refV = (typeof hdRef !== 'undefined' && hdRef && hdRef.values) ? hdRef.values : {};
         Object.keys(opt).forEach(function (k) { if (k in refV) o[k] = opt[k]; });   // v0.9.3.18
         return o;
@@ -1380,16 +1417,25 @@ initializeWebhooks().then(function(ready) {
     function hdPendingAlert() {
         try { const p = JSON.parse(GM_getValue(HD_ALERT_PENDING_KEY, '') || 'null'); return p && p.content ? p : null; } catch (e) { return null; }
     }
+    // v0.9.3.19: operator login in admin alerts (waits up to 2 min for the login; fallback = last login in this browser)
+    var HD_OP_WAIT_MS = 2 * 60 * 1000;
+    function hdOperatorLabel() {
+        if (BOT_OPERATOR) return BOT_OPERATOR;
+        const last = String(GM_getValue('hd_last_operator', '') || '');
+        return last ? '(sin login; último login en este navegador: ' + last + ')' : '(sin login)';
+    }
+    function hdAlertText(p) { return String(p.content).split('{{HD_OP}}').join(hdOperatorLabel()); }
     function hdFlushAlert() {
         const p = hdPendingAlert();
         if (!p || _hdAlertSending) return;
+        if (!BOT_OPERATOR && p.content.indexOf('{{HD_OP}}') >= 0 && Date.now() - (p.ts || 0) < HD_OP_WAIT_MS) { hdRetryAlertSoon(); return; }   // v0.9.3.19: wait for the login
         const url = hdAlertUrl();
         if (!url) { hdRetryAlertSoon(); return; }
         _hdAlertSending = true;
         gmRequest({
             method: 'POST', url: url,
             headers: { 'Content-Type': 'application/json' },
-            data: JSON.stringify({ Content: p.content }),
+            data: JSON.stringify({ Content: hdAlertText(p) }),
             timeout: 15000,
             onload: function (r) {
                 _hdAlertSending = false;
@@ -1410,7 +1456,7 @@ initializeWebhooks().then(function(ready) {
     function hdBeaconAlert() {
         const p = hdPendingAlert(), url = hdAlertUrl();
         if (!p || !url || !navigator.sendBeacon) return;
-        try { navigator.sendBeacon(url, new Blob([JSON.stringify({ Content: p.content })], { type: 'text/plain;charset=UTF-8' })); } catch (e) { /* best effort */ }
+        try { hdBeacon(url, hdAlertText(p)); } catch (e) { /* best effort */ }
     }
     window.addEventListener('pagehide', hdBeaconAlert);
     window.addEventListener('beforeunload', hdBeaconAlert);
@@ -1425,7 +1471,7 @@ initializeWebhooks().then(function(ready) {
         if (!(pend && pend.key === key)) {
             let bot = 'Heimdall', ver = '';
             try { bot = GM_info.script.name; ver = GM_info.script.version; } catch (e) { /* GM_info not available */ }
-            const content = '/md\n' + title + '\n\n**Bot:** ' + bot + (ver ? ' v' + ver : '') + '\n**Operador:** ' + (BOT_OPERATOR || '(sin login)') +
+            const content = '/md\n' + title + '\n\n**Bot:** ' + bot + (ver ? ' v' + ver : '') + '\n**Operador:** {{HD_OP}}' +
                 '\n**Hora:** ' + new Date().toLocaleString() + '\n\n' + body;
             GM_setValue(HD_ALERT_PENDING_KEY, JSON.stringify({ key: key, content: content, ts: Date.now() }));
         }
@@ -1479,6 +1525,7 @@ initializeWebhooks().then(function(ready) {
         }
         hdBlock('compliance check');
         hdShowBanner('compliance');
+        if (!BOT_OPERATOR) setTimeout(hdAskOperator, 0);   // v0.9.3.19: login before the alert goes out
         hdSendAdminAlert('edit|' + (cur ? cur.total : 'x') + '|' + hdRef.total, '\u{26D4} **Heimdall Compliance Alert: código del bot adulterado sin autorización**',
             'Los umbrales del script no coinciden con la referencia (' + hdRefSource + ').\n\n**Valores alterados:**\n' + (cur ? hdDiffLines(cur, hdRef) : '- (no se pudo calcular)') +
             '\n\nEl bot quedó bloqueado (no puede iniciar).');
@@ -1498,6 +1545,7 @@ initializeWebhooks().then(function(ready) {
     function hdBotLabel() { try { return GM_info.script.name + ' v' + GM_info.script.version; } catch (e) { return 'Heimdall'; } }
     function hdAskOperator() {
         if (_hdAsking || hdOperatorAllowed(BOT_OPERATOR)) return;
+        if (!TEAM_MEMBERS.length) { try { TEAM_MEMBERS = JSON.parse(GM_getValue('cached_TEAM_MEMBERS', '[]')) || []; } catch (e) { TEAM_MEMBERS = []; } }   // v0.9.3.19
         if (!TEAM_MEMBERS.length) { uiWarn('\u{23F3} Waiting for the Heimdall Excel to verify the operator login...', 'hd-op-wait'); return; }
         _hdAsking = true;
         try {
@@ -1506,6 +1554,8 @@ initializeWebhooks().then(function(ready) {
                 if (!v) { alert('You must enter your login to use the bot.'); continue; }
                 if (!hdOperatorAllowed(v)) { alert('\u{26D4} ' + hdNotListedMsg(v)); continue; }
                 BOT_OPERATOR = v;
+                GM_setValue('hd_last_operator', v);   // v0.9.3.19
+                hdFlushAlert();   // v0.9.3.19: a pending admin alert goes out now, with the login
                 addStatusMessage('\u{1F464} Operator: ' + v);
                 break;
             }
@@ -1797,7 +1847,7 @@ ${rows}`;
                 onerror: (e) => { sessionLogSent = false; reportBg('❌ Session log not sent (network/timeout)', e); }
             });
         } else {
-            navigator.sendBeacon(LOG_WEBHOOK_URL, new Blob([JSON.stringify(content)], { type: 'application/json' }));
+            hdBeacon(LOG_WEBHOOK_URL, content.Content);   // v0.9.3.21
         }
     }
 
@@ -2909,8 +2959,9 @@ ${rows}`;
 
     // ===== v0.9.3.18: LONG EMAIL CONTACT ALERT =====
     // CAMP columns "Email-Active Contacts" + "Email-Contact Duration" (HH:MM:SS). Alert only, never disconnects.
-    //   1 active Email   and duration > 0:15:00  -> alert to the OM webhook
-    //   2+ active Emails and duration > 0:30:00  -> alert to the OM webhook
+    //   1 active Email   and duration > 0:20:00  -> alert to the OM webhook (v0.9.3.20)
+    //   2 active Emails  and duration > 0:40:00  -> alert to the OM webhook
+    //   3+ active Emails and duration > 1:00:00  -> alert to the OM webhook
     // 0 active is ignored (CAMP shows 00:00:00). Same agent is re-alerted every 5 min while still over the limit.
     const EMAIL_LONG_REPEAT_MS = LONG_ALERT_REPEAT_SECONDS * 1000;  // reminder interval per agent
     let emailLongLastAlert = {};                 // agent -> ms of last alert
@@ -2918,7 +2969,7 @@ ${rows}`;
 
     function emailLongLimit(active, seconds) {
         if (!Number.isInteger(active) || active < 1) return null;
-        const limit = active >= 2 ? EMAIL_LONG_MULTI_THRESHOLD : EMAIL_LONG_SINGLE_THRESHOLD;
+        const limit = active >= 3 ? EMAIL_LONG_TRIPLE_THRESHOLD : (active === 2 ? EMAIL_LONG_MULTI_THRESHOLD : EMAIL_LONG_SINGLE_THRESHOLD);   // v0.9.3.20
         return seconds > limit ? limit : null;
     }
 
@@ -2942,7 +2993,7 @@ ${rows}`;
             const url = MANAGERS_WEBHOOKS[om];
             if (!url) { uiWarn(`⚠️ No manager webhook for OM "${om}": ${omAlerts.length} long Email alert(s) NOT sent`); continue; }
             const mentions = buildMentions(omAlerts.map(a => a.team));
-            post(url, `**\u{1F4E7} Alerta: Contacto de Email largo** - ${new Date().toLocaleTimeString()} (Bot: ${BOT_OPERATOR})\n\n${mentions}\nHay contactos de Email largos en los siguientes CSAs (1 email: más de 15 min; 2 o más emails: más de 30 min). Por favor revisen si el CSA necesita apoyo.\n\n${cols}\n${rowsOf(omAlerts)}`, om);
+            post(url, `**\u{1F4E7} Alerta: Contacto de Email largo** - ${new Date().toLocaleTimeString()} (Bot: ${BOT_OPERATOR})\n\n${mentions}\nHay contactos de Email largos en los siguientes CSAs (1 email: más de 20 min; 2 emails: más de 40 min; 3 o más emails: más de 60 min). Por favor revisen si el CSA necesita apoyo.\n\n${cols}\n${rowsOf(omAlerts)}`, om);
         }
         if (noOM.length > 0) {
             uiWarn(`⚠️ Teams without OM mapping: ${[...new Set(noOM.map(a => a.team))].join(', ')}`);
@@ -3249,7 +3300,7 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('v0.9.3.18 Developed by yalnunez');
+    addStatusMessage('v0.9.3.21 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
