@@ -1012,7 +1012,7 @@ initializeWebhooks().then(function(ready) {
         'Break': 915,// 0:15:15 - Disconnect to Offline
         'Break2': 915,// 0:15:15 - Disconnect to Offline
         'Break3': 615,// 0:10:15 - Disconnect to Offline
-        'Personal': 615,// 0:10:15 - Disconnect to Offline
+        'Personal': 1575,// 0:26:15 - Disconnect to Offline
         'Lunch': 3615,// 1:00:15 - Disconnect to Offline
         'System': 600,// 0:10:00 - Disconnect to Offline
         'On Contact': 1800,// 0:30:00 - Alert only (no disconnect)
