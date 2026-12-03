@@ -1129,6 +1129,9 @@ initializeWebhooks().then(function(ready) {
 
     const EMAIL_EXTENDED_TMS = [   // editable list (not in the Excel): add or remove here
         'elsbolan',
+		'isblanco',
+        'dirubio',
+		'mesagoml',
         'jugarzo',
         'jumurcia',
         'lauracrc',
@@ -1184,7 +1187,7 @@ initializeWebhooks().then(function(ready) {
         'jorgenll',
         'gsamierc',
         'galveesl',
-	'jesusfav',
+	    'jesusfav',
         'velasher'
     ];
     const EMAIL_EXTENDED_THRESHOLD = 900; // 0:15:00
