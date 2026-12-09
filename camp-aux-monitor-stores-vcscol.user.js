@@ -1129,6 +1129,7 @@ initializeWebhooks().then(function(ready) {
 
     const EMAIL_EXTENDED_TMS = [   // editable list (not in the Excel): add or remove here
         'elsbolan',
+		'gomezsas',
 		'isblanco',
 		'robuitra',
         'dirubio',
