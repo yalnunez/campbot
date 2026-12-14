@@ -1119,26 +1119,9 @@ initializeWebhooks().then(function(ready) {
     // ╚══════════════════════════════════════════════════════════════╝
 
       const NEW_HIRE_TMS = [   // editable list (not in the Excel): add or remove here
-          'camargis',
-          'claraaqu',
-          'cruizher',
-          'florezhi',
-          'gonzylau',
-          'jcaldani',
-          'llandine',
-          'luribesa',
-          'robayotl',
-          'sandreac',
-          'saaimara',
-          'augucasx',
-          'rdrkat',
-          'svilaura',
-          'molatati',
-          'nitoroos',
-          'rovandre',
-          'tojasona',
-          'alvstevc',
-          'villjeis'
+          'yalnunez',
+          'lopezgir',
+          'hincad'
       ];
     const NEW_HIRE_ON_CONTACT_THRESHOLD = 3600; // 1:00:00
 
