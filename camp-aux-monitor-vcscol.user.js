@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SDS Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      0.9.3.25
+// @version      0.9.3.26
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-vcscol.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-vcscol.user.js
 // @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh / remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration)
@@ -1027,7 +1027,7 @@ initializeWebhooks().then(function(ready) {
         'Email': 90,// 0:01:30 - Disconnect to Offline
         'Break': 915,// 0:15:15 - Disconnect to Offline
         'Break2': 915,// 0:15:15 - Disconnect to Offline
-        'Break3': 0,// 0:00:00 - Disconnect to Offline
+        'Break3': 600,// 0:00:00 - Disconnect to Offline
         'Personal': 375,// 0:06:15 - Disconnect to Offline
         'Lunch': 3615,// 1:00:15 - Disconnect to Offline
         'System': 600,// 0:10:00 - Disconnect to Offline
