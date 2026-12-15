@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LMIR Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      1.1.6
+// @version      1.1.8
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @description  LMIR Camp bot (based on SDS Heimdall v0.9.3.18) - Monitors CAMP AUX durations, Slack alerts to the Specialists and OMs channels, auto-change state (AutoClick), Missed double-check, accommodations, manual state change. Slack only. Webhooks, Slack IDs and accommodations are read from the LMIR Excel in SharePoint (nothing sensitive hardcoded).
@@ -559,6 +559,14 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     let disconnectionLog = [];
 
 
+    // v1.1.8: ACTIVE EMAIL ALERT (any state, alert only, OMs channel). CAMP "Email-Active Contacts" + "Email-Contact Duration".
+    //   1 active Email and Email-Contact Duration > 1:30:00 -> alert
+    //   2+ active Emails -> alert right away (no time limit: a Specialist should never have 2 Emails open)
+    //   repeated every 10 min per Specialist while it lasts; back to normal -> next case alerts at once
+    const EMAIL_ACTIVE_SINGLE_THRESHOLD = 5400;   // 1:30:00
+    const EMAIL_ACTIVE_MULTI_MIN = 2;
+    let emailActiveLastAlert = {};   // login -> ms of last active-Email alert
+    let emailActiveColsWarned = false;
     let notifyLastAlert = {};   // agent|state -> ms of last notification-only alert
 
     // ===== Session counters for enhanced log =====
@@ -1522,6 +1530,9 @@ function slackTime() { return new Date().toLocaleTimeString(); }
         let availableAlerts = [];
         let stateChangeQueue = [];
         const notifySeen = new Set();
+        const emailActiveAlerts = [];
+        const emailActiveSeen = new Set();
+        const emailColsOk = idx.emailActive !== -1 && idx.emailDuration !== -1;
         const rows = table.querySelectorAll('tbody tr');
 
         rows.forEach(row => {
@@ -1533,6 +1544,25 @@ function slackTime() { return new Date().toLocaleTimeString(); }
                 const duration = parseTimeToSeconds(durationText);
                 const agentName = cells[idx.agent].textContent.trim();
                 const team = cells[idx.team].textContent.trim();
+
+                // ===== v1.1.8: ACTIVE EMAIL (any state, alert only) =====
+                if (emailColsOk && cells.length > Math.max(idx.emailActive, idx.emailDuration)) {
+                    const emActive = parseInt(cells[idx.emailActive].textContent.trim(), 10) || 0;
+                    const emText = cells[idx.emailDuration].textContent.trim() || '00:00:00';
+                    const emSec = parseTimeToSeconds(emText);
+                    let emLimit = null;
+                    if (emActive >= EMAIL_ACTIVE_MULTI_MIN) emLimit = '2+ Emails';
+                    else if (emActive === 1 && emSec > EMAIL_ACTIVE_SINGLE_THRESHOLD) emLimit = '> ' + formatSeconds(EMAIL_ACTIVE_SINGLE_THRESHOLD);
+                    if (emLimit) {
+                        const emKey = slackLogin(agentName);
+                        emailActiveSeen.add(emKey);
+                        if (Date.now() - (emailActiveLastAlert[emKey] || 0) >= NOTIFY_REPEAT_MS) {
+                            emailActiveLastAlert[emKey] = Date.now();
+                            emailActiveAlerts.push({ agent: agentName, team, state, active: emActive, duration: emText, limit: emLimit });
+                        }
+                        debugLog(`${agentName} Active Email - Active: ${emActive} | Email-Contact Duration: ${emText} | Rule: ${emLimit}`);
+                    }
+                }
 
                 let effectiveDuration = duration;
                 let effectiveDurationText = durationText;
@@ -1638,6 +1668,13 @@ function slackTime() { return new Date().toLocaleTimeString(); }
         });
         // agents back under the limit: forget them, so a new long stretch notifies at once
         Object.keys(notifyLastAlert).forEach(k => { if (!notifySeen.has(k)) delete notifyLastAlert[k]; });
+        Object.keys(emailActiveLastAlert).forEach(k => { if (!emailActiveSeen.has(k)) delete emailActiveLastAlert[k]; });
+        if (!emailColsOk && !emailActiveColsWarned) { emailActiveColsWarned = true; uiWarn('\u26A0\uFE0F Active Email alert OFF: add the CAMP columns "Email-Active Contacts" and "Email-Contact Duration" to the table'); }
+        if (emailActiveAlerts.length > 0) {
+            sendEmailActiveAlert(emailActiveAlerts);
+            sessionCounters.totalManagerAlerts++;
+            addStatusMessage(`\u{1F4E7} Active Email: ${emailActiveAlerts.length} Specialist(s) alerted (OMs)`);
+        }
 
         // notifications go out before AutoClick (AutoClick can end the cycle early)
         if (notifyAlerts.length > 0) {
@@ -1761,6 +1798,12 @@ function slackTime() { return new Date().toLocaleTimeString(); }
         slackPost(SPECIALISTS_WEBHOOK, ':bell: *Reminder* - ' + slackTime() + '\nYou have been in this state longer than expected. Please review it and move to the right state:\n' + body +
             (alerts.some(a => a.state === 'Email') ? '\n_Email: after ' + formatSeconds(EMAIL_OFFLINE_THRESHOLD) + ' the bot moves you to Offline._' : ''));
     }
+    // v1.1.8: active Email -> OMs only (alert, no state change)
+    function sendEmailActiveAlert(alerts) {
+        slackPost(OMS_WEBHOOK, (OMS_MENTION ? OMS_MENTION + ' ' : '') + ':e-mail: *Active Email alert* - ' + slackTime() + ' (Bot: ' + slackEsc(BOT_OPERATOR) + ')\n' +
+            'These Specialists have an Email open too long (1 Email: more than ' + formatSeconds(EMAIL_ACTIVE_SINGLE_THRESHOLD) + ') or 2 or more Emails open at the same time. Please check if they need support:\n' +
+            lmirTable(['Login', 'State', 'Active Emails', 'Email Duration', 'Rule'], alerts.map(a => [slackLogin(a.agent), a.state, a.active, a.duration, a.limit])));
+    }
     // over the limit in an AUTO_OFFLINE state -> OMs (with the action taken)
     function sendManagersAlert(alerts) {
         slackPost(OMS_WEBHOOK, (OMS_MENTION ? OMS_MENTION + ' ' : '') + ':rotating_light: *AUX duration alerts* - ' + slackTime() + ' (Bot: ' + slackEsc(BOT_OPERATOR) + ')\nHigh AUX usage or Missed Contact detected for these Specialists:\n' + lmirAuxTable(alerts, true));   // OMs: no cc
@@ -1831,6 +1874,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
             sessionLogSent = false;
             cycleCount = 0;
             notifyLastAlert = {};
+            emailActiveLastAlert = {}; emailActiveColsWarned = false;
             addStatusMessage('\u{25B6}\u{FE0F} Monitoring started');
             if (!autoClickEnabled) setAutoClick(true); // v0.9.3.13: AutoClick ON by default at Start; the user can turn it OFF afterwards
             if (!debugMode) setDebugMode(true); // v0.9.3.13: Debug ON by default at Start; the user can turn it OFF afterwards
@@ -1928,7 +1972,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('LMIR v1.1.6 Developed by yalnunez');
+    addStatusMessage('LMIR v1.1.8 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
