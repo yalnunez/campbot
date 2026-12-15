@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LMIR Heimdall bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      1.1.9
+// @version      1.1.10
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-lmir.user.js
 // @description  LMIR Camp bot (based on SDS Heimdall v0.9.3.18) - Monitors CAMP AUX durations, Slack alerts to the Specialists and OMs channels, auto-change state (AutoClick), Missed double-check, accommodations, manual state change. Slack only. Webhooks, Slack IDs and accommodations are read from the LMIR Excel in SharePoint (nothing sensitive hardcoded).
@@ -504,7 +504,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     // Email: notification from 30 min (both channels, repeated every 10 min), moved to Offline after 60 min
     const EMAIL_NOTIFY_THRESHOLD = 1800;    // 0:30:00
     const EMAIL_OFFLINE_THRESHOLD = 3600;   // 1:00:00
-    const NOTIFY_REPEAT_MS = 10 * 60 * 1000;   // notification-only alerts (Email, Available, After Contact Work): once every 10 min per agent
+    const NOTIFY_REPEAT_MS = 10 * 60 * 1000;   // v1.1.10: every repeated alert (all AUX, notifications, Active Email): once every 10 min per agent
 
     // States moved to Offline by AutoClick when over the limit. The rest are notification only.
     // Missed: always moved to Offline, even with 0 Missed Contacts (set false to send 0-1 Missed back to Available)
@@ -570,6 +570,9 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     const EMAIL_ACTIVE_MULTI_MIN = 2;
     let emailActiveLastAlert = {};   // login -> ms of last active-Email alert
     let emailActiveColsWarned = false;
+    // v1.1.10: AUX alerts to the OMs (any AUX over its limit that is NOT moved: AutoClick OFF, failed, not found)
+    // are repeated once every 10 min per Specialist+state, same as notifications and Active Email. Successful moves are always reported once.
+    let auxLastAlert = {};   // login|state -> ms of last AUX alert to the OMs
     let notifyLastAlert = {};   // agent|state -> ms of last notification-only alert
 
     // ===== Session counters for enhanced log =====
@@ -1756,11 +1759,24 @@ function slackTime() { return new Date().toLocaleTimeString(); }
             addStatusMessage(`\u{2139}\u{FE0F} ${stateChangeQueue.length} violation(s) - AutoClick OFF`);
         }
 
-        if (allAlerts.length > 0) {
-            sendManagersAlert(allAlerts);
+        // v1.1.10: repeat stuck AUX alerts only every 10 min per Specialist+state
+        const auxSeen = new Set();
+        const nowAux = Date.now();
+        const dueAlerts = allAlerts.filter(a => {
+            const moved = /^(\u2705|\u{1F7E2})/u.test(String(a.action || ''));
+            const key = slackLogin(a.agent) + '|' + a.state;
+            if (moved) { delete auxLastAlert[key]; return true; }
+            auxSeen.add(key);
+            if (nowAux - (auxLastAlert[key] || 0) >= NOTIFY_REPEAT_MS) { auxLastAlert[key] = nowAux; return true; }
+            return false;
+        });
+        Object.keys(auxLastAlert).forEach(k => { if (!auxSeen.has(k)) delete auxLastAlert[k]; });
+        if (allAlerts.length > dueAlerts.length) addStatusMessage(`\u{23F1}\u{FE0F} ${allAlerts.length - dueAlerts.length} AUX alert(s) skipped (already sent in the last 10 min)`);
+        if (dueAlerts.length > 0) {
+            sendManagersAlert(dueAlerts);
             sessionCounters.totalManagerAlerts++;
             addStatusMessage(`\u{1F6A8} ${allAlerts.length} violation(s) found`);
-        } else if (notifyAlerts.length === 0) {
+        } else if (allAlerts.length === 0 && notifyAlerts.length === 0 && emailActiveAlerts.length === 0) {
             addStatusMessage('\u{2705} No violations');
         }
         if (offlineAlerts.length > 0) {
@@ -1889,7 +1905,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
             disconnectionLog = [];
             sessionLogSent = false;
             cycleCount = 0;
-            notifyLastAlert = {};
+            notifyLastAlert = {}; auxLastAlert = {};
             emailActiveLastAlert = {}; emailActiveColsWarned = false;
             addStatusMessage('\u{25B6}\u{FE0F} Monitoring started');
             if (!autoClickEnabled) setAutoClick(true); // v0.9.3.13: AutoClick ON by default at Start; the user can turn it OFF afterwards
@@ -1988,7 +2004,7 @@ function slackTime() { return new Date().toLocaleTimeString(); }
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('LMIR v1.1.9 Developed by yalnunez');
+    addStatusMessage('LMIR v1.1.10 Developed by yalnunez');
     hdIntegrityInit();   // v0.9.3.17
 
 })();
