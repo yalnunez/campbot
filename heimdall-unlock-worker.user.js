@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Heimdall Unlock Worker by yalnunez
 // @namespace    tampermonkey.net/
-// @version      1.0.2
+// @version      1.0.3
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/heimdall-unlock-worker.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/heimdall-unlock-worker.user.js
 // @description  Release tab for Heimdall (SDS / Stores / AUTO / LMIR). Works ONLY on the CAMP Unlock Email Contacts page of prod-fra (loads on every prod-fra page because CAMP changes pages without reloading; elsewhere it stays hidden and idle). Heimdall sends the CSA logins, the Worker releases them one at a time (Search > Release > Confirm Release) and answers with the result. No webhooks, no Excel, no notifications: Heimdall sends every alert.
@@ -17,7 +17,6 @@
     const PAGE_PATH = '/unlock-email-contacts';
     const PAGE_URL = 'https://prod-fra.camp.wwcs.amazon.dev/unlock-email-contacts';
     const CHANNEL = 'heimdall-unlock-worker';       // same name as in the Heimdall bots
-    const ACTIVE_KEY = 'hd_unlock_worker_active';   // sessionStorage: this tab only, survives a reload
     const ALIVE_EVERY_MS = 15000;
     const DEDUPE_MS = 15 * 60 * 1000;               // a login released in the last 15 min is not released again
     const MAX_RELEASES_PER_LOGIN = 5;
@@ -43,7 +42,8 @@
     const stateLine = document.createElement('span');
     stateLine.style.cssText = 'padding: 4px 6px; font-weight: bold; font-size: 11px; align-self: center;';
     const btn = document.createElement('button');
-    btn.style.cssText = 'padding: 8px 15px; cursor: pointer; background: #ff4d4d; color: white; border: 2px solid white; border-radius: 4px; font-weight: bold;';
+    btn.disabled = true;   // always ON: status badge, not a toggle
+    btn.style.cssText = 'padding: 8px 15px; cursor: default; background: #ff4d4d; color: white; border: 2px solid white; border-radius: 4px; font-weight: bold;';
     const logBox = document.createElement('div');
     logBox.style.cssText = 'flex-grow: 1; overflow-y: auto; font-size: 11px; line-height: 1.4; border-top: 1px solid rgba(255,255,255,0.3); padding-top: 10px; margin-top: 10px;';
     controls.appendChild(title); controls.appendChild(btn); controls.appendChild(stateLine);
@@ -178,9 +178,9 @@
     const chan = new BroadcastChannel(CHANNEL);
     function render() {
         title.textContent = '\u{1F513} Heimdall Unlock Worker v' + (typeof GM_info !== 'undefined' ? GM_info.script.version : '?');
-        stateLine.textContent = active ? (busy ? '\u{1F513} Releasing (' + (queue.length + 1) + ' in line)' : '\u{1F517} Waiting for Heimdall') : '\u26AA Worker off: Heimdall cannot release';
+        stateLine.textContent = active ? (busy ? '\u{1F513} Releasing (' + (queue.length + 1) + ' in line)' : '\u{1F517} Waiting for Heimdall') : '\u23F3 Starting (ON in a few seconds)';
         stateLine.style.color = active ? '#28a745' : '#ffc107';
-        btn.textContent = active ? '\u{1F7E2} Worker ON' : '\u{1F534} Worker OFF';
+        btn.textContent = active ? '\u{1F7E2} Worker ON (always)' : '\u23F3 Worker starting...';
         btn.style.background = active ? '#28a745' : '#ff4d4d';
     }
     function sendAlive() { if (active && onPage()) chan.postMessage({ type: 'alive', worker: workerId, busy: busy, queue: queue.length }); }
@@ -188,12 +188,10 @@
     function failQueue(note) { queue.forEach(function (q) { q.reqs.forEach(function (r) { reply(r, -1, note); }); }); queue = []; }
     function setActive(on) {
         active = on;
-        sessionStorage.setItem(ACTIVE_KEY, on ? '1' : '0');
         if (on) { addStatusMessage('Worker ON: waiting for Heimdall requests'); sendAlive(); }
         else { chan.postMessage({ type: 'bye', worker: workerId }); failQueue('worker turned off'); addStatusMessage('Worker OFF'); }
         render();
     }
-    btn.addEventListener('click', function () { setActive(!active); });
 
     chan.onmessage = function (ev) {
         const m = ev.data || {};
@@ -246,7 +244,7 @@
 
     // CAMP is a single-page app: the Unlock page can be opened from the menu without a reload, so the URL is watched here.
     // The panel exists only on the Unlock page; on any other page the Worker is hidden and does not answer Heimdall.
-    let shown = false, restored = false;
+    let shown = false;
     function watchPage() {
         if (!document.body) return;
         if (onPage() && !shown) {
@@ -255,8 +253,8 @@
             shiftPage(true);
             render();
             addStatusMessage('Loaded on ' + location.pathname);
-            if (!restored && sessionStorage.getItem(ACTIVE_KEY) === '1') { restored = true; setTimeout(function () { if (onPage()) setActive(true); }, 4000); }   // reload of the Worker tab: back ON
-            else if (active) sendAlive();
+            if (!active) setTimeout(function () { if (onPage() && !active) setActive(true); }, 4000);   // always ON: turns on by itself once the page has loaded
+            else sendAlive();
         } else if (!onPage() && shown) {
             shown = false;
             try { box.remove(); } catch (e) { /* already gone */ }
