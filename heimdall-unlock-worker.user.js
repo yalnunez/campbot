@@ -7,6 +7,7 @@
 // @description  Release tab for Heimdall (SDS / Stores / AUTO / LMIR). Works ONLY on the CAMP Unlock Email Contacts page of prod-fra (loads on every prod-fra page because CAMP changes pages without reloading; elsewhere it stays hidden and idle). Heimdall sends the CSA logins, the Worker releases them one at a time (Search > Release > Confirm Release) and answers with the result. No webhooks, no Excel, no notifications: Heimdall sends every alert.
 // @author       @yalnunez
 // @match        https://prod-fra.camp.wwcs.amazon.dev/*
+// @match        https://prod-iad.camp.wwcs.amazon.dev/*
 // @grant        none
 // @noframes
 // ==/UserScript==
