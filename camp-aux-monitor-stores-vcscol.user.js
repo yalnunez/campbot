@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         Stores VCSCOL Camp bot by yalnunez
 // @namespace    tampermonkey.net/
-// @version      0.9.3.25
+// @version      0.9.3.30
 // @updateURL    https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-stores-vcscol.user.js
 // @downloadURL  https://raw.githubusercontent.com/yalnunez/campbot/main/camp-aux-monitor-stores-vcscol.user.js
-// @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh/ remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration)
+// @description  VCS COL Camp bot - Monitor CAMP AUX durations, send alerts to OM webhooks by team, auto-change state - Sequential AutoClick (3.5s), System/Break/Break2/Break3/Lunch/Personal double-check via dedicated columns, Missed double-check via Missed Contacts column, On Contact alerts every 5 min, AWS UI Cloudscape dropdown fix, Post-dropdown agent verification, Multi-OM webhook routing, BOT_OPERATOR prompt, System Issue manual button, Event logs on close/refresh/ remote deactivation, Long Email contact alert (Email-Active Contacts + Email-Contact Duration), Unlock Email Stuck (warns CSA + TM, release done by the Heimdall Unlock Worker tab, ON/OFF button)
 // @author       @yalnunez
 // @match        https://prod-iad.camp.wwcs.amazon.dev/*
 // @match        https://prod-fra.camp.wwcs.amazon.dev/*
+// @exclude      https://prod-fra.camp.wwcs.amazon.dev/unlock-email-contacts*
+// @exclude      https://prod-iad.camp.wwcs.amazon.dev/unlock-email-contacts*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -21,8 +23,9 @@
 
 (function () {
     'use strict';
+    if (/^\/unlock-email-contacts/i.test(location.pathname)) return;   // Unlock Worker page: no Heimdall here
 
-    // ===== v0.9.3.12: SILENT-FAILURE HARDENING HELPERS =====
+    // ===== SILENT-FAILURE HARDENING HELPERS =====
     // Every network call goes through gmRequest(): it adds a timeout, guarantees that
     // exactly one of onload/onerror runs, logs callback exceptions, and refuses empty URLs.
     const GM_REQUEST_TIMEOUT_MS = 20000;
@@ -45,11 +48,11 @@
         console.error('[Heimdall] ' + message, ...details);
         uiWarn(message);
     }
-    // ===== v0.9.3.21: CHIME OR SLACK BY WEBHOOK URL =====
+    // ===== CHIME OR SLACK BY WEBHOOK URL =====
     // Messages are written in Chime format ({Content: '/md ...'}). For a hooks.slack.com URL they are converted here.
-    // v0.9.3.22: Slack mention added to the '@operator @team' line: '<!here>' = active members, '<!channel>' = everyone, '' = none
-    var SLACK_GROUP_MENTION = '';   // v0.9.3.23: no @channel; people are mentioned with their Slack ID
-    // v0.9.3.23: login -> Slack member ID, from the Excel tab 'Slack_IDs' (A = login, B = Slack ID)
+    // Slack mention added to the '@operator @team' line: '<!here>' = active members, '<!channel>' = everyone, '' = none
+    var SLACK_GROUP_MENTION = '';   // no @channel; people are mentioned with their Slack ID
+    // login -> Slack member ID, from the Excel tab 'Slack_IDs' (A = login, B = Slack ID)
     var SLACK_IDS = {};
     try { SLACK_IDS = JSON.parse(GM_getValue('cached_SLACK_IDS', '{}')) || {}; } catch (e) { SLACK_IDS = {}; }
     function hdLoadSlackIds(workbook) {
@@ -70,7 +73,7 @@
         const lines = t.split('\n'), out = [];
         for (let i = 0; i < lines.length; i++) {
             if (!/^\s*\|.*\|\s*$/.test(lines[i])) {
-                if (/^\s*@[a-z][a-z0-9]{1,29}(\s+@[a-z][a-z0-9]{1,29})*\s*$/.test(lines[i])) {   // v0.9.3.23: mentions line -> Slack IDs
+                if (/^\s*@[a-z][a-z0-9]{1,29}(\s+@[a-z][a-z0-9]{1,29})*\s*$/.test(lines[i])) {   // mentions line -> Slack IDs
                     const who = lines[i].trim().split(/\s+/).map(t => { const id = SLACK_IDS[t.substring(1)]; return id ? '<@' + id + '>' : esc(t); }).join(' ');
                     out.push((SLACK_GROUP_MENTION ? SLACK_GROUP_MENTION + ' ' : '') + who); continue;
                 }
@@ -118,7 +121,7 @@
         }
         const timeoutMs = opts.timeout || GM_REQUEST_TIMEOUT_MS;
         const wrapped = Object.assign({}, opts, {
-            data: hdWebhookBody(opts.url, opts.data),   // v0.9.3.21: Slack or Chime by URL
+            data: hdWebhookBody(opts.url, opts.data),   // Slack or Chime by URL
             timeout: timeoutMs,
             onload: (r) => finish(opts.onload, r),
             onerror: (e) => finish(opts.onerror, e),
@@ -141,12 +144,10 @@
         }
     }
 
-let BOT_OPERATOR = '';   // v0.9.3.17: asked by hdAskOperator() once the Excel is loaded (must be a listed Team Member)
+let BOT_OPERATOR = '';   // asked by hdAskOperator once the Excel is loaded (must be a listed Team Member)
 
 
 // ===== SHAREPOINT CONFIG =====
-var SHAREPOINT_SITE = 'amazon.sharepoint.com';
-var SHAREPOINT_SITE_PATH = '/sites/Yalnunez';
 var EXCEL_DIRECT_URL = 'https://amazon.sharepoint.com/:x:/r/sites/SDSColombia/_layouts/15/Doc.aspx?sourcedoc=%7BC7BB19DD-35B8-493E-9DD8-285DFDDC8B82%7D&file=Stores%20Heimdall%20Webhook%20Config.xlsx&action=default&mobileredirect=true';
 var EXCEL_DOWNLOAD_URL = 'https://amazon.sharepoint.com/sites/SDSColombia/_api/web/GetFileByServerRelativeUrl(\'/sites/SDSColombia/Shared%20Documents/Heimdall%20Bot%20(Camp%20Bot)/Stores%20Heimdall%20Webhook%20Config.xlsx\')/$value';
 var BOT_VERTICAL = 'Stores'; // ← En el bot de SDS, cambiar esta línea a 'SDS'
@@ -159,7 +160,7 @@ var TM_TO_OM = {};
 var TEAM_WEBHOOKS = {};
 var MOVEMENTS_WEBHOOK = '';
 var LOG_WEBHOOK_URL = '';
-var TEAM_MEMBERS = [];   // v0.9.3.17: logins of the TEAM WEBHOOKS section (allowed bot operators)
+var TEAM_MEMBERS = [];   // logins of the TEAM WEBHOOKS section (allowed bot operators)
 var webhooksLoaded = false;
 var lastWebhookLoad = 0;
 var WEBHOOK_CACHE_DURATION = 30 * 60 * 1000;
@@ -222,7 +223,7 @@ function downloadAndParseExcel(resolve, reject) {
 
                     parseWebhookData(rows);
 
-                    try { hdLoadSlackIds(workbook); } catch (e) { console.warn("[Heimdall] Slack_IDs tab unreadable", e); }   // v0.9.3.23
+                    try { hdLoadSlackIds(workbook); } catch (e) { console.warn("[Heimdall] Slack_IDs tab unreadable", e); }
                     hdLoadCfgB(workbook);
                     webhooksLoaded = true;
                     lastWebhookLoad = Date.now();
@@ -295,12 +296,12 @@ function downloadAndParseExcel(resolve, reject) {
                     }
                     break;
                 case 'TEAM_WEBHOOKS':
-                    // v0.9.3.14: TEAM WEBHOOKS is the TM->OM source. The OM is taken from col B even
+                    // TEAM WEBHOOKS is the TM->OM source. The OM is taken from col B even
                     // when the row has no webhook yet, so a TM never loses its OM. A legacy
                     // TM TO OM MAPPING section (if still present) keeps priority.
                     if (cellA) {
                         var _tmKey = cellA.toLowerCase();
-                        if (TEAM_MEMBERS.indexOf(_tmKey) < 0) TEAM_MEMBERS.push(_tmKey);   // v0.9.3.17: allowed operator
+                        if (TEAM_MEMBERS.indexOf(_tmKey) < 0) TEAM_MEMBERS.push(_tmKey);   // allowed operator
                         if (cellB && !TM_TO_OM[_tmKey]) {
                             TM_TO_OM[_tmKey] = cellB.toLowerCase();
                         }
@@ -315,18 +316,18 @@ function downloadAndParseExcel(resolve, reject) {
                     break;
                 case 'PWD_AGENTS':
                     if (cellA) {
-                        PWD_AGENTS.push(cellA.toLowerCase());
+                        PWD_AGENTS.push(cellA.toLowerCase().replace(/@amazon.*$/, '').replace(/[\u00a0\s]+/g, ''));
                     }
                     break;
                 case 'ACCOMMODATION_AGENTS':
                     if (cellA) {
-                        ACCOMMODATION_AGENTS.push(cellA.toLowerCase());
+                        ACCOMMODATION_AGENTS.push(cellA.toLowerCase().replace(/@amazon.*$/, '').replace(/[\u00a0\s]+/g, ''));
                     }
                     break;
             }
         }
 
-        // v0.9.3.12: never accept (or cache) an empty/broken config
+        // never accept (or cache) an empty/broken config
         var _nM = Object.keys(MANAGERS_WEBHOOKS).length, _nT = Object.keys(TM_TO_OM).length, _nW = Object.keys(TEAM_WEBHOOKS).length;
         if (_nM === 0 || _nT === 0 || _nW === 0) {
             MANAGERS_WEBHOOKS = _prev.m; TM_TO_OM = _prev.t; TEAM_WEBHOOKS = _prev.w; MOVEMENTS_WEBHOOK = _prev.mv; LOG_WEBHOOK_URL = _prev.lg; PWD_AGENTS = _prev.p; ACCOMMODATION_AGENTS = _prev.a; TEAM_MEMBERS = _prev.tmm;
@@ -337,7 +338,7 @@ function downloadAndParseExcel(resolve, reject) {
         GM_setValue('cached_MANAGERS_WEBHOOKS', JSON.stringify(MANAGERS_WEBHOOKS));
         GM_setValue('cached_TM_TO_OM', JSON.stringify(TM_TO_OM));
         GM_setValue('cached_TEAM_WEBHOOKS', JSON.stringify(TEAM_WEBHOOKS));
-        GM_setValue('cached_TEAM_MEMBERS', JSON.stringify(TEAM_MEMBERS));   // v0.9.3.17
+        GM_setValue('cached_TEAM_MEMBERS', JSON.stringify(TEAM_MEMBERS));
         GM_setValue('cached_MOVEMENTS_WEBHOOK', MOVEMENTS_WEBHOOK);
         GM_setValue('cached_LOG_WEBHOOK_URL', LOG_WEBHOOK_URL);
         GM_setValue('cached_PWD_AGENTS', JSON.stringify(PWD_AGENTS));
@@ -352,7 +353,7 @@ function downloadAndParseExcel(resolve, reject) {
 
     function loadWebhooksFromCache() {
         try {
-            // v0.9.3.12: parse into locals first; only replace the live config if the cache is valid
+            // parse into locals first; only replace the live config if the cache is valid
             var m = JSON.parse(GM_getValue('cached_MANAGERS_WEBHOOKS', '{}'));
             var tm = JSON.parse(GM_getValue('cached_TM_TO_OM', '{}'));
             var tw = JSON.parse(GM_getValue('cached_TEAM_WEBHOOKS', '{}'));
@@ -367,7 +368,7 @@ function downloadAndParseExcel(resolve, reject) {
             MOVEMENTS_WEBHOOK = GM_getValue('cached_MOVEMENTS_WEBHOOK', '');
             LOG_WEBHOOK_URL = GM_getValue('cached_LOG_WEBHOOK_URL', '');
             PWD_AGENTS = pwd; ACCOMMODATION_AGENTS = acc;
-            try { TEAM_MEMBERS = JSON.parse(GM_getValue('cached_TEAM_MEMBERS', '[]')); } catch (e2) { TEAM_MEMBERS = []; }   // v0.9.3.17
+            try { TEAM_MEMBERS = JSON.parse(GM_getValue('cached_TEAM_MEMBERS', '[]')); } catch (e2) { TEAM_MEMBERS = []; }
             if (!TEAM_MEMBERS.length) TEAM_MEMBERS = Object.keys(tm).concat(Object.keys(tw)).filter(function (x, i, arr) { return arr.indexOf(x) === i; });
             webhooksLoaded = true;
             console.log('[Heimdall] 📦 Webhooks cargados desde cache local');
@@ -402,7 +403,7 @@ function refreshWebhooks() {
 // ===== NORMALIZE TEAM NAME =====
 function normalizeTeamName(raw) {
     if (!raw) return '';
-    var name = raw.trim().toLowerCase();
+    var name = String(raw).replace(/[\u00a0\u2007\u202f\s]+/g, ' ').trim().toLowerCase();
 
     // Mapeo de prefijos a nombres específicos
     // Si el prefijo tiene un valor asignado, se reemplaza todo el team por ese valor
@@ -417,25 +418,20 @@ function normalizeTeamName(raw) {
         }
     }
 
-    // Si no, solo quitar el prefijo "team" y devolver el alias base
-    if (name.startsWith('team')) {
-        name = name.substring(4).trim();
-    }
+    // Si no, solo quitar el prefijo "team" (con espacio, NBSP, "_", "-" o ":") y devolver el alias base
+    name = name.replace(/^team(?:[\s_:\-]+|(?=[a-z]))/, '').trim();
 
     return name;
 }
-
-    //Toma los teams del excel
-function getManagerWebhook(teamName) {
-    var tm = teamName.trim().toLowerCase();
-    var om = TM_TO_OM[tm];
-    if (!om) {
-        var normalized = normalizeTeamName(teamName);
-        om = TM_TO_OM[normalized];
-    }
-    return om ? MANAGERS_WEBHOOKS[om] : null;
+// team list check: "TEAM andystbu", "team andystbu" and "andystbu" are the same team (list entries normalized too)
+function hdTeamIn(list, rawTeam) {
+    var k = normalizeTeamName(rawTeam);
+    if (!k) return false;
+    for (var i = 0; i < list.length; i++) { if (normalizeTeamName(list[i]) === k) return true; }
+    return false;
 }
 
+    
 
 function writeMovementToExcel(agentLogin, fromState, toState, action, team, duration) {
     if (!webhooksLoaded) {
@@ -460,7 +456,7 @@ function writeMovementToExcel(agentLogin, fromState, toState, action, team, dura
                   String(colombiaTime.getMinutes()).padStart(2, '0') + ':' +
                   String(colombiaTime.getSeconds()).padStart(2, '0') + ' ' + ampm;
 
-    var om = TM_TO_OM[(team || '').trim().toLowerCase()] || TM_TO_OM[normalizeTeamName(team || '')] || 'N/A';   // v0.9.3.24
+    var om = TM_TO_OM[(team || '').trim().toLowerCase()] || TM_TO_OM[normalizeTeamName(team || '')] || 'N/A';
 
     gmRequest({
         method: 'POST',
@@ -512,7 +508,7 @@ function writeMovementToExcel(agentLogin, fromState, toState, action, team, dura
 }
 
 // ===== HEARTBEAT DE ESTADO (una fila por operador, se actualiza) =====
-// v0.9.3.17: bot version in column "BotVersion" (single line of text). Missing column -> retried without it.
+// bot version in column "BotVersion" (single line of text). Missing column -> retried without it.
 var HB_VERSION_FIELD = 'BotVersion';      // column display name
 var _hbVerProp = null;                     // real REST property name (resolved from the list fields)
 var _hbVerResolvedAt = 0;
@@ -618,7 +614,7 @@ function writeHeartbeat(status) {
                             }
                         } catch (e) { console.error('[Heimdall] ❌ Heartbeat lookup parse error:', e); }
                         if (!lookupOk) {
-                            // v0.9.3.12: do NOT create a new row when the lookup failed (avoids duplicate rows that break the kill switch)
+                            // do NOT create a new row when the lookup failed (avoids duplicate rows that break the kill switch)
                             reportBg('⚠️ Heartbeat lookup failed (HTTP ' + findResp.status + '): skipped this cycle');
                             return;
                         }
@@ -703,7 +699,7 @@ function checkRemoteStatus(callback) {
         onerror: function() { uiWarn('⚠️ Kill switch unreachable (network/timeout): continuing ON'); callback('ON'); } // si falla la red, no apagar
     });
 }
-// ===== v0.9.3.17: SHAREPOINT WARM-UP (only when the webhook Excel fails) =====
+// ===== SHAREPOINT WARM-UP (only when the webhook Excel fails) =====
 // Opening the Excel in SharePoint refreshes the SharePoint session; then the config download usually works.
 var _spWarmLastAt = 0, _spWarmRunning = false;
 var SP_WARM_MIN_GAP_MS = 10 * 60 * 1000;   // at most one background tab every 10 minutes
@@ -735,7 +731,7 @@ function warmSharePointAndRetry(why) {
 initializeWebhooks().then(function(ready) {
     if (ready) {
         console.log('[Heimdall] ✅ Webhooks listos');
-        setTimeout(function () { hdAskOperator(); }, 0);   // v0.9.3.17: login prompt only once the Team Member list is known
+        setTimeout(function () { hdAskOperator(); }, 0);   // login prompt only once the Team Member list is known
         if (webhookSource === 'cache') {
             uiWarn('⚠️ Using cached webhooks: SharePoint failed (' + lastWebhookError + ').');
             warmSharePointAndRetry('using cache at load');
@@ -782,7 +778,7 @@ initializeWebhooks().then(function(ready) {
     const autoClickBtn = document.createElement('button');
     autoClickBtn.style.cssText = `padding: 8px 15px; cursor: pointer; background: #ff4d4d; color: white; border: 2px solid white; border-radius: 4px; font-weight: bold;`;
     autoClickBtn.textContent = '\u{1F534} AutoClick OFF';
-    // v0.9.3.13: single place that sets AutoClick (button toggle + auto-ON at Start)
+    // single place that sets AutoClick (button toggle + auto-ON at Start)
     function setAutoClick(enabled) {
         autoClickEnabled = enabled;
         autoClickBtn.textContent = autoClickEnabled ? '\u{1F7E2} AutoClick ON' : '\u{1F534} AutoClick OFF';
@@ -793,25 +789,28 @@ initializeWebhooks().then(function(ready) {
         setAutoClick(!autoClickEnabled);
     });
 
-    let debugMode = false;
-    const debugBtn = document.createElement('button');
-    debugBtn.style.cssText = `padding: 8px 15px; cursor: pointer; background: #6c757d; color: white; border: 2px solid white; border-radius: 4px; font-weight: bold; font-size: 11px;`;
-    debugBtn.textContent = '\u{1F41B} Debug OFF';
-    // v0.9.3.13: single place that sets Debug (button toggle + auto-ON at Start)
-    function setDebugMode(enabled) {
-        debugMode = enabled;
-        debugBtn.textContent = debugMode ? '\u{1F41B} Debug ON' : '\u{1F41B} Debug OFF';
-        debugBtn.style.background = debugMode ? '#17a2b8' : '#6c757d';
-        addStatusMessage(debugMode ? 'Debug mode ON' : 'Debug mode OFF');
+    // Unlock Email button (automatic release of stuck ENDED emails); ON at Start, like AutoClick
+    let unlockEnabled = false;
+    const unlockBtn = document.createElement('button');
+    unlockBtn.style.cssText = `padding: 8px 15px; cursor: pointer; background: #ff4d4d; color: white; border: 2px solid white; border-radius: 4px; font-weight: bold;`;
+    unlockBtn.textContent = '\u{1F512} Unlock Email OFF';
+    function setUnlockEmail(enabled) {
+        unlockEnabled = enabled;
+        unlockBtn.textContent = unlockEnabled ? '\u{1F513} Unlock Email ON' : '\u{1F512} Unlock Email OFF';
+        unlockBtn.style.background = unlockEnabled ? '#28a745' : '#ff4d4d';
+        addStatusMessage(unlockEnabled ? 'Unlock Email ENABLED' : 'Unlock Email DISABLED (stuck emails will NOT be released)');
     }
-    debugBtn.addEventListener('click', () => {
-        setDebugMode(!debugMode);
+    unlockBtn.addEventListener('click', () => {
+        setUnlockEmail(!unlockEnabled);
     });
+
+    const debugMode = true;   // debug log always ON (no panel button)
 
     controls.appendChild(startBtn);
     controls.appendChild(pauseBtn);
     controls.appendChild(autoClickBtn);
-    controls.appendChild(debugBtn);
+    controls.appendChild(unlockBtn);   // Debug button removed
+    setTimeout(function () { try { controls.appendChild(uwLabel); } catch (e) { /* label only */ } }, 0);   // Unlock Worker status
 
 
 
@@ -832,12 +831,17 @@ initializeWebhooks().then(function(ready) {
     const optOffline = document.createElement('option');
     optOffline.value = 'Offline';
     optOffline.textContent = 'Offline';
-    const optMeeting = document.createElement('option');   // v0.9.3.17: manual change to Meeting
+    const optMeeting = document.createElement('option');   // manual change to Meeting
     optMeeting.value = 'Meeting';
     optMeeting.textContent = 'Meeting';
     stateSelect.appendChild(optSystem);
     stateSelect.appendChild(optOffline);
     stateSelect.appendChild(optMeeting);
+    const optRelease = document.createElement('option');   // manual Unlock Email: the login is sent to the Unlock Worker tab
+    optRelease.value = 'ReleaseEmail';
+    optRelease.textContent = 'Release Email (Unlock Worker)';
+    stateSelect.appendChild(optRelease);
+    stateSelect.addEventListener('change', function () { manualBtn.textContent = stateSelect.value === 'ReleaseEmail' ? 'Release Email' : 'Change State'; });
 
     const manualBtn = document.createElement('button');
     manualBtn.style.cssText = `padding: 8px 15px; cursor: pointer; background: #ff8c00; color: white; border: 2px solid white; border-radius: 4px; font-weight: bold; font-size: 11px;`;
@@ -845,6 +849,11 @@ initializeWebhooks().then(function(ready) {
     manualBtn.addEventListener('click', async () => {
         const login = manualInput.value.trim().toLowerCase();
         const targetState = stateSelect.value;
+        if (targetState === 'ReleaseEmail') {   // manual Release Email -> Unlock Worker (never the operator's mass actions)
+            if (!login) { addStatusMessage('\u26A0\uFE0F Enter an agent login first'); return; }
+            if (unlockManualRelease(login)) manualInput.value = '';
+            return;
+        }
         if (!login) {
             addStatusMessage('\u{26A0}\u{FE0F} Enter an agent login first');
             return;
@@ -852,7 +861,7 @@ initializeWebhooks().then(function(ready) {
 
         // ===== DISCONNECT ALL / MEETING ALL (operator's own login) =====
         if (login === BOT_OPERATOR.trim().toLowerCase()) {
-            // v0.9.3.17: Meeting selected -> everyone to Meeting; anything else -> Disconnect All (Offline), as before
+            // Meeting selected -> everyone to Meeting; anything else -> Disconnect All (Offline), as before
             const massState = targetState === 'Meeting' ? 'Meeting' : 'Offline';
             const massLabel = massState === 'Meeting' ? 'Meeting All' : 'Disconnect All';
             addStatusMessage(massState === 'Meeting' ? '\u{1F4C5} Moving ALL agents to Meeting...' : '\u{1F6A8} Disconnecting ALL agents to Offline...');
@@ -884,7 +893,7 @@ initializeWebhooks().then(function(ready) {
                     if (success) {
                         movedCount++;
                         logDisconnection(agentLogin, massState, currentState, massLabel, BOT_OPERATOR);
-                        sendMovementLog(agentLogin, currentState, massState, massLabel, cells[idx.team].textContent.trim());   // v0.9.3.24: CAMP team
+                        sendMovementLog(agentLogin, currentState, massState, massLabel, cells[idx.team].textContent.trim());   // CAMP team
                         addStatusMessage(`\u{2705} ${agentLogin} \u{2192} ${massState}`);
                     } else {
                         failedCount++;
@@ -929,7 +938,7 @@ initializeWebhooks().then(function(ready) {
         const rows = table.querySelectorAll('tbody tr');
         let targetCell = null;
         let agentFullName = '';
-        let moveTeam = 'N/A', moveFrom = 'Manual';   // v0.9.3.24
+        let moveTeam = 'N/A', moveFrom = 'Manual';
 
         for (const row of rows) {
             const cells = row.querySelectorAll('td');
@@ -939,7 +948,7 @@ initializeWebhooks().then(function(ready) {
                 if (agentLogin === login) {
                     targetCell = cells[idx.state];
                     agentFullName = agentText;
-                    moveTeam = idx.team !== -1 ? cells[idx.team].textContent.trim() : 'N/A';   // v0.9.3.24
+                    moveTeam = idx.team !== -1 ? cells[idx.team].textContent.trim() : 'N/A';
                     moveFrom = targetCell.textContent.trim() || 'Manual';
                     break;
                 }
@@ -956,7 +965,7 @@ initializeWebhooks().then(function(ready) {
         if (success) {
             addStatusMessage(`\u{2705} ${login} \u{2192} ${targetState}`);
             logDisconnection(login, targetState, 'Manual', targetState, BOT_OPERATOR);
-            sendMovementLog(login, moveFrom, targetState, 'Manual Change', moveTeam);   // v0.9.3.24
+            sendMovementLog(login, moveFrom, targetState, 'Manual Change', moveTeam);
             manualInput.value = '';
 
             // Enviar alerta al OM del operador
@@ -1129,12 +1138,7 @@ initializeWebhooks().then(function(ready) {
 
     const EMAIL_EXTENDED_TMS = [   // editable list (not in the Excel): add or remove here
         'elsbolan',
-		'gomezsas',
-		'andystbu',
-		'isblanco',
-		'robuitra',
-        'dirubio',
-		'mesagoml',
+        'andystbu',
         'jugarzo',
         'jumurcia',
         'lauracrc',
@@ -1190,7 +1194,7 @@ initializeWebhooks().then(function(ready) {
         'jorgenll',
         'gsamierc',
         'galveesl',
-	    'jesusfav',
+	'jesusfav',
         'velasher'
     ];
     const EMAIL_EXTENDED_THRESHOLD = 900; // 0:15:00
@@ -1272,19 +1276,19 @@ initializeWebhooks().then(function(ready) {
 
 
     // ╔══════════════════════════════════════════════════════════════╗
-    // ║   v0.9.3.17: CONFIG CONSISTENCY                               ║
+    // ║   CONFIG CONSISTENCY                                          ║
     // ╚══════════════════════════════════════════════════════════════╝
-    // v0.9.3.18: long-contact limits (also rows in the Excel 'Thresholds' sheet). Declared here, before any compliance check.
-    const EMAIL_LONG_SINGLE_THRESHOLD = 1200;    // 0:20:00 Email-Contact Duration with 1 active Email (v0.9.3.20)
-    const EMAIL_LONG_MULTI_THRESHOLD = 2400;     // 0:40:00 Email-Contact Duration with 2 active Emails (v0.9.3.20)
-    const EMAIL_LONG_TRIPLE_THRESHOLD = 3600;    // 1:00:00 Email-Contact Duration with 3+ active Emails (v0.9.3.20)
-    const LONG_ALERT_REPEAT_SECONDS = 600;       // 0:10:00 reminder per agent (all alert-only states + long Email) v0.9.3.25
+    // long-contact limits (also rows in the Excel 'Thresholds' sheet). Declared here, before any compliance check.
+    const EMAIL_LONG_SINGLE_THRESHOLD = 1200;    // 0:20:00 Email-Contact Duration with 1 active Email
+    const EMAIL_LONG_MULTI_THRESHOLD = 2400;     // 0:40:00 Email-Contact Duration with 2 active Emails
+    const EMAIL_LONG_TRIPLE_THRESHOLD = 3600;    // 1:00:00 Email-Contact Duration with 3+ active Emails
+    const LONG_ALERT_REPEAT_SECONDS = 600;       // 0:10:00 reminder per agent (all alert-only states + long Email)
     const HD_CB_SHEET = atob('VGhyZXNob2xkcw==');
     const HD_CB_CACHE_KEY = 'cached_cfgb_v1';
     const HD_REQUIRED_AUX = ['Available', 'Meeting', 'Training', 'Project', 'Missed', 'Email', 'Break', 'Break2', 'Break3', 'Personal', 'Lunch', 'System', 'On Contact', 'UpcomingOffline'];
     const HD_SCALARS = ['PWD_BREAK_THRESHOLD', 'ACCOMMODATION_BREAK1_THRESHOLD', 'ACCOMMODATION_BREAK2_THRESHOLD', 'ACCOMMODATION_BREAK3_THRESHOLD',
         'ACCOMMODATION_PERSONAL_THRESHOLD', 'NEW_HIRE_ON_CONTACT_THRESHOLD', 'EMAIL_EXTENDED_THRESHOLD', 'UPCOMING_OFFLINE_EXTENDED_THRESHOLD'];
-    // v0.9.3.18: optional keys: checked only when the Excel has them (so the Excel can be updated after every bot is on .18)
+    // optional keys: checked only when the Excel has them
     const HD_SCALARS_OPT = ['EMAIL_LONG_SINGLE_THRESHOLD', 'EMAIL_LONG_MULTI_THRESHOLD', 'EMAIL_LONG_TRIPLE_THRESHOLD', 'LONG_ALERT_REPEAT_SECONDS'];
     const HD_LISTS_IN_SCRIPT = ['NEW_HIRE_TMS', 'EMAIL_EXTENDED_TMS', 'UPCOMING_OFFLINE_EXTENDED_TMS', 'AUTO_OFFLINE_STATES', 'NO_DISCONNECT_AGENTS'];
     const HD_OPERATION = { OPERATION_START_HOUR: ['startHour', 23], OPERATION_START_MINUTE: ['startMinute', 59], OPERATION_END_HOUR: ['endHour', 23],
@@ -1320,7 +1324,7 @@ initializeWebhooks().then(function(ready) {
         o.UPCOMING_OFFLINE_EXTENDED_THRESHOLD = UPCOMING_OFFLINE_EXTENDED_THRESHOLD;
         const opt = { EMAIL_LONG_SINGLE_THRESHOLD: EMAIL_LONG_SINGLE_THRESHOLD, EMAIL_LONG_MULTI_THRESHOLD: EMAIL_LONG_MULTI_THRESHOLD, EMAIL_LONG_TRIPLE_THRESHOLD: EMAIL_LONG_TRIPLE_THRESHOLD, LONG_ALERT_REPEAT_SECONDS: LONG_ALERT_REPEAT_SECONDS };
         const refV = (typeof hdRef !== 'undefined' && hdRef && hdRef.values) ? hdRef.values : {};
-        Object.keys(opt).forEach(function (k) { if (k in refV) o[k] = opt[k]; });   // v0.9.3.18
+        Object.keys(opt).forEach(function (k) { if (k in refV) o[k] = opt[k]; });
         return o;
     }
     function hdComputeFrom(values) {
@@ -1392,7 +1396,7 @@ initializeWebhooks().then(function(ready) {
             if (res.errors) { hdCfgProblem(res.errors); return false; }
             hdCfgErrKey = '';
             hdSetRef(res.values, 'Excel');
-            setTimeout(function () { hdIntegrityCheck('excel'); }, 0);   // v0.9.3.17b: check right away, do not wait for the 60 s timer
+            setTimeout(function () { hdIntegrityCheck('excel'); }, 0);   // check right away, do not wait for the 60 s timer
             return true;
         } catch (e) {
             hdCfgProblem(['error leyendo la hoja de referencia: ' + (e && e.message ? e.message : e)]);
@@ -1438,7 +1442,7 @@ initializeWebhooks().then(function(ready) {
               '<div style="font-size: 12px; font-weight: normal; margin-top: 4px;">If this takes more than a minute, open the Heimdall Webhook Config Excel in SharePoint once. The bot can start once the webhooks are loaded.</div>';
         document.body.appendChild(hdIntegrityBar);
     }
-    // v0.9.3.17b: the alert is sent the moment the problem is detected.
+    // the alert is sent the moment the problem is detected.
     // - uses the webhook saved from the last Excel load if the Excel is not loaded yet
     // - the alert is kept in Tampermonkey storage until the webhook confirms it (retry every 15 s, and on the next CAMP load)
     // - if the tab is closed while it is still pending, a last attempt goes out with sendBeacon
@@ -1450,7 +1454,7 @@ initializeWebhooks().then(function(ready) {
     function hdPendingAlert() {
         try { const p = JSON.parse(GM_getValue(HD_ALERT_PENDING_KEY, '') || 'null'); return p && p.content ? p : null; } catch (e) { return null; }
     }
-    // v0.9.3.19: operator login in admin alerts (waits up to 2 min for the login; fallback = last login in this browser)
+    // operator login in admin alerts (waits up to 2 min for the login; fallback = last login in this browser)
     var HD_OP_WAIT_MS = 2 * 60 * 1000;
     function hdOperatorLabel() {
         if (BOT_OPERATOR) return BOT_OPERATOR;
@@ -1461,7 +1465,7 @@ initializeWebhooks().then(function(ready) {
     function hdFlushAlert() {
         const p = hdPendingAlert();
         if (!p || _hdAlertSending) return;
-        if (!BOT_OPERATOR && p.content.indexOf('{{HD_OP}}') >= 0 && Date.now() - (p.ts || 0) < HD_OP_WAIT_MS) { hdRetryAlertSoon(); return; }   // v0.9.3.19: wait for the login
+        if (!BOT_OPERATOR && p.content.indexOf('{{HD_OP}}') >= 0 && Date.now() - (p.ts || 0) < HD_OP_WAIT_MS) { hdRetryAlertSoon(); return; }   // wait for the login
         const url = hdAlertUrl();
         if (!url) { hdRetryAlertSoon(); return; }
         _hdAlertSending = true;
@@ -1558,14 +1562,14 @@ initializeWebhooks().then(function(ready) {
         }
         hdBlock('compliance check');
         hdShowBanner('compliance');
-        if (!BOT_OPERATOR) setTimeout(hdAskOperator, 0);   // v0.9.3.19: login before the alert goes out
+        if (!BOT_OPERATOR) setTimeout(hdAskOperator, 0);   // login before the alert goes out
         hdSendAdminAlert('edit|' + (cur ? cur.total : 'x') + '|' + hdRef.total, '\u{26D4} **Heimdall Compliance Alert: código del bot adulterado sin autorización**',
             'Los umbrales del script no coinciden con la referencia (' + hdRefSource + ').\n\n**Valores alterados:**\n' + (cur ? hdDiffLines(cur, hdRef) : '- (no se pudo calcular)') +
             '\n\nEl bot quedó bloqueado (no puede iniciar).');
         return false;
     }
 
-    // v0.9.3.17: allowed operators = Team Member column of TEAM WEBHOOKS in the webhook Excel
+    // allowed operators = Team Member column of TEAM WEBHOOKS in the webhook Excel
     function hdOperatorAllowed(login) {
         login = String(login || '').trim().toLowerCase();
         return !!login && TEAM_MEMBERS.indexOf(login) >= 0;
@@ -1578,7 +1582,7 @@ initializeWebhooks().then(function(ready) {
     function hdBotLabel() { try { return GM_info.script.name + ' v' + GM_info.script.version; } catch (e) { return 'Heimdall'; } }
     function hdAskOperator() {
         if (_hdAsking || hdOperatorAllowed(BOT_OPERATOR)) return;
-        if (!TEAM_MEMBERS.length) { try { TEAM_MEMBERS = JSON.parse(GM_getValue('cached_TEAM_MEMBERS', '[]')) || []; } catch (e) { TEAM_MEMBERS = []; } }   // v0.9.3.19
+        if (!TEAM_MEMBERS.length) { try { TEAM_MEMBERS = JSON.parse(GM_getValue('cached_TEAM_MEMBERS', '[]')) || []; } catch (e) { TEAM_MEMBERS = []; } }
         if (!TEAM_MEMBERS.length) { uiWarn('\u{23F3} Waiting for the Heimdall Excel to verify the operator login...', 'hd-op-wait'); return; }
         _hdAsking = true;
         try {
@@ -1587,8 +1591,8 @@ initializeWebhooks().then(function(ready) {
                 if (!v) { alert('You must enter your login to use the bot.'); continue; }
                 if (!hdOperatorAllowed(v)) { alert('\u{26D4} ' + hdNotListedMsg(v)); continue; }
                 BOT_OPERATOR = v;
-                GM_setValue('hd_last_operator', v);   // v0.9.3.19
-                hdFlushAlert();   // v0.9.3.19: a pending admin alert goes out now, with the login
+                GM_setValue('hd_last_operator', v);
+                hdFlushAlert();   // a pending admin alert goes out now, with the login
                 addStatusMessage('\u{1F464} Operator: ' + v);
                 break;
             }
@@ -1597,7 +1601,7 @@ initializeWebhooks().then(function(ready) {
     // HD-ASK-OPERATOR-END
     function hdIntegrityInit() {
         hdDeepFreeze(AUX_THRESHOLDS); hdDeepFreeze(OPERATION_HOURS);
-        hdFlushAlert();   // v0.9.3.17b: an alert left pending by a closed tab goes out now
+        hdFlushAlert();   // an alert left pending by a closed tab goes out now
         hdLoadRefCache();
         hdIntegrityCheck('load');
         setInterval(function () { hdIntegrityCheck('periodic'); if (!BOT_OPERATOR && webhooksLoaded) hdAskOperator(); }, 60 * 1000);
@@ -1613,7 +1617,7 @@ initializeWebhooks().then(function(ready) {
     let disconnectionLog = [];
 
 
-    // ===== v0.9.3.18: On Contact reminder every 5 min per agent (was: alternating cycles) =====
+    // ===== On Contact reminder every 5 min per agent (was: alternating cycles) =====
     const ON_CONTACT_REPEAT_MS = LONG_ALERT_REPEAT_SECONDS * 1000;
     let onContactLastAlert = {};   // agent -> ms of last On Contact alert
 
@@ -1653,11 +1657,11 @@ initializeWebhooks().then(function(ready) {
     });
 }
 
-    // v0.9.3.12: after each state change, re-read the row to confirm it. If CAMP does not
+    // after each state change, re-read the row to confirm it. If CAMP does not
     // refresh the row while paused and the panel shows many 'UNCONFIRMED' while CAMP shows the agent moved, set this to 'off'.
     //   'warn'   = default: move still counted, but a warning is shown if the row does not confirm it
     //   'strict' = an unconfirmed move is NOT counted (no team alert, no movement log)
-    //   'off'    = no verification (v0.9.3.11 behavior)
+    //   'off'    = no verification (old behavior)
     const VERIFY_STATE_CHANGE = 'warn';
 
     function parseTimeToSeconds(timeString) {
@@ -1703,7 +1707,7 @@ initializeWebhooks().then(function(ready) {
     };
     const _onWorkerError = timerWorker.onerror;
     const _onWorkerMessage = timerWorker.onmessage;
-    // v0.9.3.12: used by the watchdog. Pending delays of the dead worker are dropped,
+    // used by the watchdog. Pending delays of the dead worker are dropped,
     // so a stuck cycle never resumes alongside the new one.
     function recreateTimerWorker() {
         try { timerWorker.terminate(); } catch (e) { console.warn('[Heimdall] worker terminate failed', e); }
@@ -1880,7 +1884,7 @@ ${rows}`;
                 onerror: (e) => { sessionLogSent = false; reportBg('❌ Session log not sent (network/timeout)', e); }
             });
         } else {
-            hdBeacon(LOG_WEBHOOK_URL, content.Content);   // v0.9.3.21
+            hdBeacon(LOG_WEBHOOK_URL, content.Content);
         }
     }
 
@@ -1903,18 +1907,6 @@ ${rows}`;
 
     // ===== REACT-COMPATIBLE EVENT HELPERS =====
 
-    function setNativeValue(element, value) {
-        const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-        const prototype = Object.getPrototypeOf(element);
-        const prototypeValueSetter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
-        if (prototypeValueSetter && valueSetter !== prototypeValueSetter) {
-            prototypeValueSetter.call(element, value);
-        } else {
-            valueSetter.call(element, value);
-        }
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-        element.dispatchEvent(new Event('change', { bubbles: true }));
-    }
 
     // ===== SIMULATE CLICK (Enhanced for AWS UI Cloudscape - onMouseDown || onClick || onPointerDown) =====
 
@@ -1971,17 +1963,6 @@ ${rows}`;
         element.dispatchEvent(new PointerEvent('pointerup', { ...pOpts, button: 0 }));
     }
 
-    function simulateTyping(element, text) {
-        element.focus();
-        setNativeValue(element, '');
-        for (let i = 0; i < text.length; i++) {
-            const char = text[i];
-            element.dispatchEvent(new KeyboardEvent('keydown', { key: char, bubbles: true }));
-            element.dispatchEvent(new KeyboardEvent('keypress', { key: char, bubbles: true }));
-            setNativeValue(element, text.substring(0, i + 1));
-            element.dispatchEvent(new KeyboardEvent('keyup', { key: char, bubbles: true }));
-        }
-    }
 
     // ===== TABLE FINDING AND PARSING =====
 
@@ -2000,7 +1981,7 @@ ${rows}`;
 
     function findColumnIndexes(table) {
         const headers = table.querySelectorAll('th');
-        let idx = { agent: -1, team: -1, state: -1, duration: -1, profile: -1, outageTime: -1, breakTime: -1, break2Time: -1, break3Time: -1, lunchTime: -1, personalTime: -1, missedContacts: -1, emailActive: -1, emailDuration: -1 };
+        let idx = { agent: -1, team: -1, state: -1, duration: -1, profile: -1, outageTime: -1, breakTime: -1, break2Time: -1, break3Time: -1, lunchTime: -1, personalTime: -1, missedContacts: -1, emailActive: -1, emailDuration: -1, emailState: -1 };
         headers.forEach((cell, i) => {
             const t = extractHeaderText(cell);
             if (t === 'Agent') idx.agent = i;
@@ -2015,8 +1996,9 @@ ${rows}`;
             else if (t === 'Lunch Time') idx.lunchTime = i;
             else if (t === 'Personal Time') idx.personalTime = i;
             else if (t === 'Missed Contacts') idx.missedContacts = i;
-            else if (t === 'Email-Active Contacts') idx.emailActive = i;      // v0.9.3.18
-            else if (t === 'Email-Contact Duration') idx.emailDuration = i;   // v0.9.3.18
+            else if (t === 'Email-Active Contacts') idx.emailActive = i;
+            else if (t === 'Email-Contact Duration') idx.emailDuration = i;
+            else if (t === 'Email-Contact State') idx.emailState = i;     // Unlock Email Stuck
         });
         if (idx.agent === -1 || idx.team === -1 || idx.state === -1 || idx.duration === -1 || idx.profile === -1) {
             headers.forEach((cell, i) => {
@@ -2282,7 +2264,7 @@ ${rows}`;
             }
 
             if (success && VERIFY_STATE_CHANGE !== 'off') {
-                // v0.9.3.12: a click is not proof. Re-read the row and confirm the new state.
+                // a click is not proof. Re-read the row and confirm the new state.
                 let confirmed = false;
                 for (let attempt = 0; attempt < 3 && !confirmed; attempt++) {
                     await delay(1500);
@@ -2373,7 +2355,7 @@ ${rows}`;
     // ===== MAIN MONITORING CYCLE =====
 
 
-    // ===== v0.9.3.12: CYCLE WRAPPER + WATCHDOG =====
+    // ===== CYCLE WRAPPER + WATCHDOG =====
     // The wrapper guarantees the next cycle is always scheduled, even if the body throws.
     // cycleGen discards a stale (hung) cycle if the watchdog had to restart the loop.
 
@@ -2387,7 +2369,7 @@ ${rows}`;
 
     async function monitoringCycle() {
         if (!isMonitoring) return;
-        if (!hdIntegrityCheck('cycle')) return;   // v0.9.3.17: compliance block
+        if (!hdIntegrityCheck('cycle')) return;   // compliance block
         const myGen = ++cycleGen;
         cycleInProgress = true;
         lastActivityAt = Date.now();
@@ -2524,7 +2506,7 @@ ${rows}`;
         const refreshStoppedEl = document.querySelector('div.awsui_child_18582_66aol_97 a.awsui_disabled_vjswe_10957_198');
         const refreshStoppedByText = refreshStoppedEl && refreshStoppedEl.textContent.trim().includes('Refresh Stopped');
         const isRefreshStopped = refreshStoppedEl && refreshStoppedByText;
-        // v0.9.3.17: quick fix first. Click CAMP's "Submit" and wait for "Next Refresh in: N seconds".
+        // quick fix first. Click CAMP's "Submit" and wait for "Next Refresh in: N seconds".
         function rsFindSubmit() {
             const vis = function (e) { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
             const all = Array.from(document.querySelectorAll('a, button')).filter(function (e) { return e.textContent.trim() === 'Submit' && vis(e); });
@@ -2604,6 +2586,9 @@ ${rows}`;
             addStatusMessage(`\u274C Error: ${error.message}`);
         }
 
+        // Unlock Email Stuck: warnings + requests to the Unlock Worker tab (this tab never leaves Metrics)
+        try { unlockStuckEmails(); } catch (error) { addStatusMessage('\u274C Unlock error: ' + (error && error.message ? error.message : error)); }
+
         await delay(3000);
         if (!isMonitoring || myGen !== cycleGen) return;
         const playFound = clickCampPlayButton();
@@ -2614,6 +2599,260 @@ ${rows}`;
         if (!isMonitoring || myGen !== cycleGen) return;
         addStatusMessage('\u23F3 Next cycle in 60s...');
         scheduleNextCycle(60000, myGen);
+    }
+
+    // ===== UNLOCK EMAIL STUCK =====
+    // Heimdall only DETECTS stuck emails: it warns the CSA + TM, and when the email is still stuck UNLOCK_WAIT_MS later it sends
+    // the CSA to the "Heimdall Unlock Worker" tab (https://prod-fra.camp.wwcs.amazon.dev/unlock-email-contacts), which does the release
+    // one CSA at a time and answers with the result. This tab never leaves Metrics. Every notification is sent from here.
+    // Rule: Email-Active Contacts >= 1, Email-Contact Duration > 20 min, State != On Contact, Email-Contact State ENDED or PAUSED.
+    const UNLOCK_MIN_DURATION_SEC = 1200;            // > 20 min
+    const UNLOCK_WAIT_MS = 10 * 60 * 1000;           // warning first; release only if still stuck 10 min later
+    const UNLOCK_RETRY_MS = 15 * 60 * 1000;          // same login is not sent again for 15 min (CAMP can lag after a release)
+    const UNLOCK_WORKER_URL = location.origin + '/unlock-email-contacts';   // Worker on the same CAMP site (prod-fra or prod-iad)
+    let unlockQueue = [];          // CSAs due for release, filled by processTableData each cycle
+    let unlockLastTry = {};        // login -> ms of the last request sent to the Worker
+    let unlockColsWarned = false;
+    let unlockWarned = {};         // login -> {ts, team}: CSA already warned, waiting UNLOCK_WAIT_MS
+    let unlockWarnQueue = [];      // warnings to send at the end of this cycle
+    let unlockMatchNow = {};       // logins that match the rule in this cycle (CSAs that recovered are forgotten)
+    let unlockSeenRows = 0;        // rows with the columns read in this cycle (0 = table not read: do not forget anybody)
+    let unlockNoWorkerLast = {};   // login -> ms of the last "Worker not connected" notice
+
+    function unlockRuleMatch(active, durationSec, state, emailState) {
+        return (active >= 1) && (durationSec > UNLOCK_MIN_DURATION_SEC) &&
+            String(state || '').trim().toLowerCase() !== 'on contact' &&
+            ['ENDED', 'PAUSED'].indexOf(String(emailState || '').trim().toUpperCase()) !== -1;
+    }
+    function unlockCollect(cells, idx, agentName, team, state) {
+        if (!unlockEnabled) return;   // Unlock Email button OFF
+        if (idx.emailActive === -1 || idx.emailDuration === -1 || idx.emailState === -1) return;
+        if (cells.length <= Math.max(idx.emailActive, idx.emailDuration, idx.emailState)) return;
+        const active = parseInt(cells[idx.emailActive].textContent.trim(), 10) || 0;
+        const durText = cells[idx.emailDuration].textContent.trim() || '00:00:00';
+        const emState = cells[idx.emailState].textContent.trim();
+        unlockSeenRows++;
+        if (!unlockRuleMatch(active, parseTimeToSeconds(durText), state, emState)) return;
+        const login = String(agentName || '').replace(/@amazon.*$/i, '').trim().toLowerCase();
+        if (!login || unlockQueue.some(function (q) { return q.login === login; })) return;
+        unlockMatchNow[login] = true;
+        if (Date.now() - (unlockLastTry[login] || 0) < UNLOCK_RETRY_MS) { debugLog('Unlock: ' + login + ' sent recently, skipped'); return; }
+        const warned = unlockWarned[login];
+        if (!warned) {   // first detection: warn the CSA + TM, release only if still stuck UNLOCK_WAIT_MS later
+            unlockWarned[login] = { ts: Date.now(), team: team };
+            unlockWarnQueue.push({ login: login, team: team, state: state, duration: durText });
+            debugLog('Unlock: ' + login + ' warned, release in ' + Math.round(UNLOCK_WAIT_MS / 60000) + ' min if still stuck');
+            return;
+        }
+        if (Date.now() - warned.ts < UNLOCK_WAIT_MS) { debugLog('Unlock: ' + login + ' waiting (' + Math.round((Date.now() - warned.ts) / 1000) + 's of ' + Math.round(UNLOCK_WAIT_MS / 1000) + 's)'); return; }
+        unlockQueue.push({ login: login, team: team, state: state, duration: durText, active: active });
+        debugLog('Unlock due: ' + login + ' | Active ' + active + ' | ' + durText + ' | ' + state + ' | Email-Contact State ' + emState);
+    }
+
+    // ----- link with the Unlock Worker tab (BroadcastChannel: same CAMP site, nothing leaves the browser) -----
+    const UW_CHANNEL = 'heimdall-unlock-worker';
+    const UW_ALIVE_MS = 45000;                     // connected = "alive" received in the last 45 s
+    const UW_RESULT_TIMEOUT_MS = 15 * 60 * 1000;   // no answer in 15 min -> given up, sent again on a later cycle
+    const uwMyId = 'hd-' + Math.random().toString(36).slice(2, 10);
+    let uwChan = null, uwWorker = '', uwLastAlive = 0, uwPending = {}, uwWasAlive = false;
+    const uwLabel = document.createElement('span');
+    uwLabel.style.cssText = 'padding: 8px 6px; font-weight: bold; font-size: 11px; align-self: center;';
+    function uwAlive() { return !!uwWorker && Date.now() - uwLastAlive < UW_ALIVE_MS; }
+    function uwSetLabel() {
+        const a = uwAlive();
+        uwLabel.textContent = a ? '\u{1F517} Unlock Worker: connected' : '\u26AA Unlock Worker: not connected';
+        uwLabel.style.color = a ? '#28a745' : '#ffc107';
+    }
+    function uwBotName() { try { return GM_info.script.name; } catch (e) { return 'Heimdall'; } }
+    function uwOnMessage(m) {
+        if (m.type === 'alive') {
+            if (!uwAlive() || uwWorker === m.worker) { uwWorker = m.worker; uwLastAlive = Date.now(); }
+        } else if (m.type === 'bye' && m.worker === uwWorker) {
+            uwLastAlive = 0;
+        } else if (m.type === 'result' && m.to === uwMyId && uwPending[m.id]) {
+            const item = uwPending[m.id].item;
+            delete uwPending[m.id];
+            if (m.n > 0) {
+                delete unlockWarned[item.login];
+                addStatusMessage('\u2705 Unlock Worker: ' + item.login + ' - ' + m.n + ' email(s) released');
+                try { sendMovementLog(item.login, item.manual ? item.state : 'Email Stuck', 'Release', item.manual ? 'Manual Release Email' : 'Unlocked Email Stuck', item.team || 'N/A', item.duration); } catch (e) { /* log only */ }
+                const rel = [{ login: item.login, team: item.team, state: item.state, duration: item.duration, n: m.n, manual: !!item.manual }];
+                if (item.manual && !item.team) { addStatusMessage('\u2139\uFE0F Release Email: ' + item.login + ' has no team in the table, team alert not sent (OM alert only)'); try { unlockSendOMAlerts(rel); } catch (e) { addStatusMessage('\u274C Unlock OM alert error: ' + (e && e.message ? e.message : e)); } }
+                else try { unlockSendAlerts(rel); } catch (e) { addStatusMessage('\u274C Unlock alert error: ' + (e && e.message ? e.message : e)); }
+            } else if (m.n === 0) {
+                addStatusMessage('\u2139\uFE0F Unlock Worker: ' + item.login + ' has no locked email contacts' + (m.note ? ' (' + m.note + ')' : ''));
+            } else {
+                addStatusMessage('\u274C Unlock Worker: release failed for ' + item.login + (m.note ? ' (' + m.note + ')' : '') + (item.manual ? '. Try again from the panel' : '. Sent again in ' + Math.round(UNLOCK_RETRY_MS / 60000) + ' min if still stuck'));
+            }
+        }
+    }
+    function uwSend(items) {
+        const sent = [];
+        items.forEach(function (item) {
+            if (Object.keys(uwPending).some(function (id) { return uwPending[id].item.login === item.login; })) return;   // already waiting for this login
+            const id = uwMyId + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+            unlockLastTry[item.login] = Date.now();
+            uwPending[id] = { item: item, ts: Date.now() };
+            uwChan.postMessage({ type: 'request', id: id, from: uwMyId, to: uwWorker, bot: uwBotName(), login: item.login });
+            sent.push(item.login);
+        });
+        if (sent.length) addStatusMessage('\u{1F517} Unlock Email: sent to the Unlock Worker (one at a time): ' + sent.join(', '));
+    }
+    // Manual "Release Email" from the panel: one login straight to the Worker (no rule, no 10-min wait, works with Unlock Email ON or OFF)
+    function unlockManualRelease(raw) {
+        const login = String(raw || '').replace(/@amazon.*$/i, '').trim().toLowerCase();
+        if (!/^[a-z][a-z0-9]{1,29}$/.test(login)) { addStatusMessage('\u274C Release Email: invalid login "' + raw + '"'); return false; }
+        if (!uwChan || !uwAlive()) { addStatusMessage('\u274C Release Email: the Unlock Worker is not connected. Open ' + UNLOCK_WORKER_URL + ' and turn the Worker ON'); return false; }
+        if (Object.keys(uwPending).some(function (id) { return uwPending[id].item.login === login; })) { addStatusMessage('\u2139\uFE0F Release Email: ' + login + ' is already in line at the Worker'); return false; }
+        const item = { login: login, team: '', state: 'N/A', duration: 'N/A', manual: true };
+        try {   // team / state / duration from the Metrics table, for the alert and the movement log
+            const table = findRelevantTable();
+            if (table) {
+                const idx = findColumnIndexes(table);
+                table.querySelectorAll('tbody tr').forEach(function (row) {
+                    const c = row.querySelectorAll('td');
+                    if (idx.agent === -1 || c.length <= idx.agent) return;
+                    if (c[idx.agent].textContent.replace(/@amazon.*$/i, '').trim().toLowerCase() !== login) return;
+                    if (idx.team !== -1 && c[idx.team]) item.team = c[idx.team].textContent.trim();
+                    if (idx.state !== -1 && c[idx.state]) item.state = c[idx.state].textContent.trim();
+                    if (idx.emailDuration !== -1 && c[idx.emailDuration]) item.duration = c[idx.emailDuration].textContent.trim();
+                });
+            }
+        } catch (e) { /* table not readable: release is still sent */ }
+        if (!item.team) addStatusMessage('\u26A0\uFE0F Release Email: ' + login + ' not found in the table; release sent anyway');
+        addStatusMessage('\u{1F513} Release Email (manual): ' + login);
+        uwSend([item]);
+        return true;
+    }
+    function uwTick() {
+        const a = uwAlive();
+        if (a !== uwWasAlive) {
+            uwWasAlive = a;
+            addStatusMessage(a ? '\u{1F517} Unlock Worker connected: stuck emails are released in the Worker tab'
+                               : '\u26AA Unlock Worker not connected: stuck emails will NOT be released (open ' + UNLOCK_WORKER_URL + ')');
+        }
+        uwSetLabel();
+        Object.keys(uwPending).forEach(function (id) {
+            if (Date.now() - uwPending[id].ts > UW_RESULT_TIMEOUT_MS) {
+                addStatusMessage('\u26A0\uFE0F Unlock Worker: no answer for ' + uwPending[id].item.login + ', sent again later if still stuck');
+                delete uwPending[id];
+            }
+        });
+    }
+    (function uwInit() {
+        uwSetLabel();
+        if (typeof BroadcastChannel === 'undefined') { uwLabel.textContent = '\u26AA Unlock Worker: not supported by this browser'; return; }
+        try {
+            uwChan = new BroadcastChannel(UW_CHANNEL);
+            uwChan.onmessage = function (ev) { try { uwOnMessage(ev.data || {}); } catch (e) { reportBg('\u274C Unlock Worker message error: ' + (e && e.message ? e.message : e), e); } };
+            uwChan.postMessage({ type: 'ping', from: uwMyId });
+        } catch (e) { uwChan = null; return; }
+        setInterval(function () { try { uwTick(); } catch (e) { /* label only */ } }, 10000);
+    })();
+
+    // Runs every cycle after processTableData: warnings, forget recovered CSAs, send due CSAs to the Worker. Never navigates.
+    function unlockStuckEmails() {
+        if (!unlockEnabled) { unlockQueue = []; unlockWarnQueue = []; unlockWarned = {}; return; }   // Unlock Email button OFF
+        unlockFlushWarnings();
+        if (unlockSeenRows > 0) {   // CSAs that are no longer stuck: forget them (a new episode warns again)
+            Object.keys(unlockWarned).forEach(function (l) { if (!unlockMatchNow[l]) { debugLog('Unlock: ' + l + ' is no longer stuck, warning cleared'); delete unlockWarned[l]; } });
+        }
+        if (!unlockQueue.length) return;
+        const items = unlockQueue;
+        unlockQueue = [];
+        if (uwChan && uwAlive()) { uwSend(items); return; }
+        // Worker tab not connected: no release. Panel warning + one notice per CSA every 15 min.
+        uiWarn('\u26A0\uFE0F Unlock Email: ' + items.length + ' CSA(s) need a release but the Unlock Worker is not connected. Open ' + UNLOCK_WORKER_URL + ' in another tab and turn the Worker ON.', 'unlock-noworker');
+        const due = items.filter(function (i) { return Date.now() - (unlockNoWorkerLast[i.login] || 0) >= UNLOCK_RETRY_MS; });
+        due.forEach(function (i) { unlockNoWorkerLast[i.login] = Date.now(); });
+        if (due.length) { try { unlockSendNoWorker(due); } catch (e) { addStatusMessage('\u274C Unlock notice error: ' + (e && e.message ? e.message : e)); } }
+    }
+    function unlockFlushWarnings() {
+        if (!unlockWarnQueue.length) return;
+        const list = unlockWarnQueue; unlockWarnQueue = [];
+        try { unlockSendWarnings(list); } catch (e) { addStatusMessage('\u274C Unlock warning error: ' + (e && e.message ? e.message : e)); }
+    }
+
+    // ----- Unlock Email notifications (team webhook of the TM) -----
+    function unlockPostTeam(team, body, label, channel) {
+        const url = TEAM_WEBHOOKS[team] || TEAM_WEBHOOKS[normalizeTeamName(team)];
+        if (!url) { uiWarn('\u26A0\uFE0F Unlock Email: no webhook for team "' + team + '": ' + label + ' NOT sent'); return; }
+        const data = channel ? (hdIsSlack(url) ? JSON.stringify({ text: '<!channel> ' + hdChimeToSlack(body) }) : JSON.stringify({ Content: '/md\n@All\n' + body }))
+                             : JSON.stringify({ Content: '/md\n' + body });
+        gmRequest({
+            method: 'POST', url: url, headers: { 'Content-Type': 'application/json' }, data: data,
+            onload: function (r) { addStatusMessage(r.status >= 200 && r.status < 300 ? '\u{1F4E4} Unlock Email ' + label + ' sent [' + team + ']' : '\u274C Unlock Email ' + label + ' [' + team + '] HTTP ' + r.status); },
+            onerror: function () { addStatusMessage('\u274C Unlock Email ' + label + ' [' + team + '] network error'); }
+        });
+    }
+    function unlockByTeam(list, fn) {
+        const byTeam = {};
+        list.forEach(function (a) { const t = String(a.team || '').toLowerCase().trim(); (byTeam[t] = byTeam[t] || []).push(a); });
+        Object.keys(byTeam).forEach(function (t) { fn(t, byTeam[t]); });
+    }
+    // first detection: warn the CSA and the TM
+    function unlockSendWarnings(list) {
+        const time = new Date().toLocaleTimeString();
+        unlockByTeam(list, function (team, items) {
+            const rows = items.map(function (a) { return '| ' + a.login + ' | ' + a.state + ' | ' + a.duration + ' |'; }).join('\n');
+            unlockPostTeam(team, '**\u26A0\uFE0F Email atascado** - ' + time + ' (Bot: ' + BOT_OPERATOR + ')\n\n' + items.map(function (a) { return '@' + a.login; }).join(' ') + '\n' + buildMentions([team]) +
+                '\nTu email aparece atascado (Email-Contact State = ENDED o PAUSED), pero sigue contando como activo. Por favor ciérralo. Si en **10 minutos** sigue igual, el bot hará el **Unlock Email** para liberarlo.\n\n| Agent | State | Email-Contact Duration |\n|-------|-------|------------------------|\n' + rows, 'warning', false);
+        });
+    }
+    // release done by the Worker -> @channel
+    function unlockSendAlerts(list) {
+        const time = new Date().toLocaleTimeString();
+        unlockByTeam(list, function (team, items) {
+            const rows = items.map(function (a) { return '| ' + a.login + ' | ' + a.state + ' | ' + a.n + ' | ' + a.duration + ' |'; }).join('\n');
+            unlockPostTeam(team, '**\u{1F513} Unlock Email: release exitoso** - ' + time + ' (Bot: ' + BOT_OPERATOR + ')\n\n' + items.map(function (a) { return '@' + a.login; }).join(' ') + '\n' + buildMentions([team]) +
+                '\nYa se liberó el email atascado (Email-Contact State = ENDED o PAUSED) de los CSAs mencionados. Ya pueden recibir emails con normalidad:\n\n| Agent | State | Emails liberados | Email-Contact Duration |\n|-------|-------|------------------|------------------------|\n' + rows +
+                '\n\n\u2705 El release lo hizo el Unlock Worker (otra pestaña de CAMP); el monitoreo no se interrumpió.', 'release alert', true);
+        });
+        unlockSendOMAlerts(list);
+    }
+    // same release, to the OM of each team (fallback MOVEMENTS_WEBHOOK when the team has no OM); manual release without team -> OM of the operator
+    function unlockSendOMAlerts(list) {
+        const time = new Date().toLocaleTimeString();
+        const byOM = {}, noOM = [];
+        list.forEach(function (a) {
+            const om = a.team ? (TM_TO_OM[String(a.team).trim().toLowerCase()] || TM_TO_OM[normalizeTeamName(a.team)]) : TM_TO_OM[BOT_OPERATOR.trim().toLowerCase()];
+            if (om) (byOM[om] = byOM[om] || []).push(a); else noOM.push(a);
+        });
+        const table = function (items) {
+            return '| Agent | Team | State | Emails liberados | Email-Contact Duration | Tipo |\n|-------|------|-------|------------------|------------------------|------|\n' +
+                items.map(function (a) { return '| ' + a.login + ' | ' + (a.team || 'N/A') + ' | ' + a.state + ' | ' + a.n + ' | ' + a.duration + ' | ' + (a.manual ? 'Manual' : 'Automático') + ' |'; }).join('\n');
+        };
+        const post = function (url, body, label) {
+            gmRequest({
+                method: 'POST', url: url, headers: { 'Content-Type': 'application/json' }, data: JSON.stringify({ Content: '/md\n' + body }),
+                onload: function (r) { addStatusMessage(r.status >= 200 && r.status < 300 ? '\u{1F4E4} Unlock Email OM alert sent [' + label + ']' : '\u274C Unlock Email OM alert [' + label + '] HTTP ' + r.status); },
+                onerror: function () { addStatusMessage('\u274C Unlock Email OM alert [' + label + '] network error'); }
+            });
+        };
+        Object.keys(byOM).forEach(function (om) {
+            const url = MANAGERS_WEBHOOKS[om];
+            if (!url) { uiWarn('\u26A0\uFE0F No manager webhook for OM "' + om + '": Unlock Email OM alert NOT sent'); return; }
+            const items = byOM[om];
+            post(url, '**\u{1F513} Unlock Email: release realizado** - ' + time + ' (Bot: ' + BOT_OPERATOR + ')\n\n' + buildMentions(items.map(function (a) { return a.team; }).filter(Boolean)) +
+                '\nSe liberó el email atascado de los siguientes CSAs (Email-Contact State = ENDED o PAUSED, o release manual desde el panel):\n\n' + table(items), om);
+        });
+        if (noOM.length) {
+            if (!MOVEMENTS_WEBHOOK) { uiWarn('\u26A0\uFE0F MOVEMENTS_WEBHOOK empty: Unlock Email OM alert NOT sent for ' + noOM.map(function (a) { return a.login; }).join(', ')); return; }
+            post(MOVEMENTS_WEBHOOK, '**\u{1F513} Unlock Email: release realizado (Sin OM asignado)** - ' + time + '\n\n' + table(noOM), 'fallback');
+        }
+    }
+    // release due but the Worker tab is not connected
+    function unlockSendNoWorker(list) {
+        const time = new Date().toLocaleTimeString();
+        unlockByTeam(list, function (team, items) {
+            const rows = items.map(function (a) { return '| ' + a.login + ' | ' + a.state + ' | ' + a.duration + ' |'; }).join('\n');
+            unlockPostTeam(team, '**\u26A0\uFE0F Unlock Email NO realizado** - ' + time + ' (Bot: ' + BOT_OPERATOR + ')\n\n' + buildMentions([team]) +
+                '\nEstos CSAs siguen con el email atascado, pero **no se hizo el Unlock Email** porque el Unlock Worker no está conectado. Abran ' + UNLOCK_WORKER_URL + ' en otra pestaña y activen el Worker, o hagan el release manualmente.\n\n| Agent | State | Email-Contact Duration |\n|-------|-------|------------------------|\n' + rows, 'no-worker notice', false);
+        });
+    }
+    // Unlock Email OFF -> note at the end of the long Email alert
+    function unlockOffNote() {
+        return unlockEnabled ? '' : '\n\n\u26A0\uFE0F **Unlock Email apagado:** no se realizará el Unlock Email (release automático del email) porque la función está apagada.';
     }
 
     // ===== PROCESS TABLE DATA =====
@@ -2638,13 +2877,15 @@ ${rows}`;
         let availableAlerts = [];
         let stateChangeQueue = [];
         let currentOnContactViolations = new Set();
-        let emailLongAlerts = [];              // v0.9.3.18
-        const emailLongSeen = new Set();       // v0.9.3.18: agents currently over the Email limit
+        let emailLongAlerts = [];
+        const emailLongSeen = new Set();       // agents currently over the Email limit
         const emailColsOk = idx.emailActive !== -1 && idx.emailDuration !== -1;
         if (!emailColsOk && !emailLongColsWarned) {
             emailLongColsWarned = true;
             uiWarn('\u{26A0}\u{FE0F} Columns "Email-Active Contacts" / "Email-Contact Duration" not found in CAMP: long Email alert is OFF (add both columns to the table)', 'email-long-cols');
         }
+        unlockQueue = []; unlockMatchNow = {}; unlockSeenRows = 0;   // Unlock Email Stuck
+        if (idx.emailState === -1 && !unlockColsWarned) { unlockColsWarned = true; uiWarn('\u26A0\uFE0F Unlock Email Stuck OFF: add the CAMP column "Email-Contact State" to the table', 'unlock-cols'); }
         const rows = table.querySelectorAll('tbody tr');
 
         rows.forEach(row => {
@@ -2654,11 +2895,12 @@ ${rows}`;
                 const durationText = cells[idx.duration].textContent.trim();
                 const duration = parseTimeToSeconds(durationText);
                 const agentName = cells[idx.agent].textContent.trim();
+                unlockCollect(cells, idx, agentName, cells[idx.team].textContent.trim(), cells[idx.state].textContent.trim());
 
                 let effectiveDuration = duration;
                 let effectiveDurationText = durationText;
 
-                // ===== v0.9.3.18: LONG EMAIL CONTACT (any state, alert only) =====
+                // ===== LONG EMAIL CONTACT (any state, alert only) =====
                 if (emailColsOk && cells.length > Math.max(idx.emailActive, idx.emailDuration)) {
                     const emActive = parseInt(cells[idx.emailActive].textContent.trim(), 10);
                     const emText = cells[idx.emailDuration].textContent.trim();
@@ -2753,7 +2995,7 @@ ${rows}`;
                     // On Contact: New Hires obtienen umbral extendido (60 min), resto el estándar (30 min)
                     const teamCheck = cells[idx.team].textContent.trim().toLowerCase();
                     const teamCheckNorm = normalizeTeamName(cells[idx.team].textContent);
-                    effectiveThreshold = (NEW_HIRE_TMS.includes(teamCheck) || NEW_HIRE_TMS.includes(teamCheckNorm))
+                    effectiveThreshold = (hdTeamIn(NEW_HIRE_TMS, teamCheckNorm))
                         ? NEW_HIRE_ON_CONTACT_THRESHOLD
                     : AUX_THRESHOLDS['On Contact'];
 
@@ -2762,7 +3004,7 @@ ${rows}`;
                     // Email: TMs extendidos obtienen 30 min (solo alerta), resto 1:30 (desconecta)
                     const teamCheckEmail = cells[idx.team].textContent.trim().toLowerCase();
                     const teamCheckEmailNorm = normalizeTeamName(cells[idx.team].textContent);
-                    if (EMAIL_EXTENDED_TMS.includes(teamCheckEmail) || EMAIL_EXTENDED_TMS.includes(teamCheckEmailNorm)) {
+                    if (hdTeamIn(EMAIL_EXTENDED_TMS, teamCheckEmailNorm)) {
 
 
                         // TM en la lista: threshold de 30 min, solo alerta (no desconecta)
@@ -2775,7 +3017,7 @@ ${rows}`;
                     // UpcomingOffline: TMs extendidos obtienen 10 min (solo alerta), resto el estándar (desconecta)
                     const teamCheckUpcoming = cells[idx.team].textContent.trim().toLowerCase();
                     const teamCheckUpcomingNorm = normalizeTeamName(cells[idx.team].textContent);
-                    if (UPCOMING_OFFLINE_EXTENDED_TMS.includes(teamCheckUpcoming) || UPCOMING_OFFLINE_EXTENDED_TMS.includes(teamCheckUpcomingNorm)) {
+                    if (hdTeamIn(UPCOMING_OFFLINE_EXTENDED_TMS, teamCheckUpcomingNorm)) {
 
 
                         // TM en la lista: threshold de 10 min, solo alerta (no desconecta)
@@ -2804,7 +3046,7 @@ ${rows}`;
                     if (state === 'Email') {
                         const teamCheckOffline = cells[idx.team].textContent.trim().toLowerCase();
                         const teamCheckOfflineNorm = normalizeTeamName(cells[idx.team].textContent);
-                        if (EMAIL_EXTENDED_TMS.includes(teamCheckOffline) || EMAIL_EXTENDED_TMS.includes(teamCheckOfflineNorm)) {
+                        if (hdTeamIn(EMAIL_EXTENDED_TMS, teamCheckOfflineNorm)) {
                             shouldAutoOffline = false; // Solo alerta, no desconecta
                         }
                     }
@@ -2813,7 +3055,7 @@ ${rows}`;
                    if (state === 'UpcomingOffline') {
                        const teamCheckUpcomingOffline = cells[idx.team].textContent.trim().toLowerCase();
                        const teamCheckUpcomingOfflineNorm = normalizeTeamName(cells[idx.team].textContent);
-                       if (UPCOMING_OFFLINE_EXTENDED_TMS.includes(teamCheckUpcomingOffline) || UPCOMING_OFFLINE_EXTENDED_TMS.includes(teamCheckUpcomingOfflineNorm)) {
+                       if (hdTeamIn(UPCOMING_OFFLINE_EXTENDED_TMS, teamCheckUpcomingOfflineNorm)) {
                             shouldAutoOffline = false; // Solo alerta, no desconecta
                         }
                     }
@@ -2850,7 +3092,7 @@ ${rows}`;
                 }
             }
         });
-        // ===== v0.9.3.18: SEND LONG EMAIL ALERTS =====
+        // ===== SEND LONG EMAIL ALERTS =====
         Object.keys(emailLongLastAlert).forEach(a => { if (!emailLongSeen.has(a)) delete emailLongLastAlert[a]; });   // back under the limit: next long contact alerts at once
         if (emailLongAlerts.length > 0) {
             const nowMs = Date.now();
@@ -2929,10 +3171,10 @@ ${rows}`;
             addStatusMessage(`\u{2139}\u{FE0F} ${stateChangeQueue.length} violation(s) - AutoClick OFF`);
         }
 
-        // ===== v0.9.3.25: ALERT-ONLY STATES EVERY 10 MIN (On Contact, Available, Meeting, Training, Project, no-disconnect agents) =====
+        // ===== ALERT-ONLY STATES EVERY 10 MIN (On Contact, Available, Meeting, Training, Project, no-disconnect agents) =====
         // First alert at once; same agent again every ON_CONTACT_REPEAT_MS while still over the limit.
         // Back under the limit (not in this cycle's violations) -> forgotten, next long contact alerts at once.
-        // v0.9.3.25: same rule for EVERY alert-only violation (action 'N/A' = not disconnected), key = agent|state
+        // same rule for EVERY alert-only violation (action 'N/A' = not disconnected), key = agent|state
         let filteredAlerts = [];
         const ocNow = Date.now();
         const notifyKeysNow = new Set(allAlerts.filter(a => a.action === 'N/A').map(a => a.agent + '|' + a.state));
@@ -2993,9 +3235,9 @@ ${rows}`;
     }
 
 
-    // ===== v0.9.3.18: LONG EMAIL CONTACT ALERT =====
+    // ===== LONG EMAIL CONTACT ALERT =====
     // CAMP columns "Email-Active Contacts" + "Email-Contact Duration" (HH:MM:SS). Alert only, never disconnects.
-    //   1 active Email   and duration > 0:20:00  -> alert to the OM webhook (v0.9.3.20)
+    //   1 active Email   and duration > 0:20:00  -> alert to the OM webhook
     //   2 active Emails  and duration > 0:40:00  -> alert to the OM webhook
     //   3+ active Emails and duration > 1:00:00  -> alert to the OM webhook
     // 0 active is ignored (CAMP shows 00:00:00). Same agent is re-alerted every 10 min while still over the limit.
@@ -3005,7 +3247,7 @@ ${rows}`;
 
     function emailLongLimit(active, seconds) {
         if (!Number.isInteger(active) || active < 1) return null;
-        const limit = active >= 3 ? EMAIL_LONG_TRIPLE_THRESHOLD : (active === 2 ? EMAIL_LONG_MULTI_THRESHOLD : EMAIL_LONG_SINGLE_THRESHOLD);   // v0.9.3.20
+        const limit = active >= 3 ? EMAIL_LONG_TRIPLE_THRESHOLD : (active === 2 ? EMAIL_LONG_MULTI_THRESHOLD : EMAIL_LONG_SINGLE_THRESHOLD);
         return seconds > limit ? limit : null;
     }
 
@@ -3020,7 +3262,7 @@ ${rows}`;
         const rowsOf = list => list.map(a => `| ${a.agent.replace(/@amazon.*$/i, '').trim()} | ${a.team} | ${a.state} | ${a.active} | ${a.duration} | > ${a.threshold} |`).join('\n');
         const post = (url, text, label) => gmRequest({
             method: 'POST', url, headers: { 'Content-Type': 'application/json' },
-            data: JSON.stringify({ Content: `/md\n${text}` }),
+            data: JSON.stringify({ Content: `/md\n${text}${unlockOffNote()}` }),
             onload: (r) => { addStatusMessage(r.status >= 200 && r.status < 300 ? `\u{1F4E4} Long Email alert sent [${label}]` : `\u{274C} Long Email alert [${label}] HTTP ${r.status}`); },
             onerror: () => { addStatusMessage(`\u{274C} Long Email alert [${label}] error`); }
         });
@@ -3038,7 +3280,7 @@ ${rows}`;
         }
     }
 
-    // ===== v0.9.3.17: CHIME MENTIONS (@operator @team, no longer All Members) =====
+    // ===== CHIME MENTIONS (@operator @team, no longer All Members) =====
     function mentionLogin(raw) {
         const v = String(raw || '').trim().toLowerCase().replace(/@amazon.*$/i, '');
         return /^[a-z][a-z0-9]{1,29}$/.test(v) ? v : '';
@@ -3228,23 +3470,23 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
     // ===== EVENT LISTENERS =====
 
     startBtn.addEventListener('click', () => {
-        if (!hdIntegrityCheck('start')) return;   // v0.9.3.17: compliance block
-        if (!hdOperatorAllowed(BOT_OPERATOR)) { addStatusMessage('\u{26A0}\u{FE0F} Enter a valid operator login first'); hdAskOperator(); return; }   // v0.9.3.17
+        if (!hdIntegrityCheck('start')) return;   // compliance block
+        if (!hdOperatorAllowed(BOT_OPERATOR)) { addStatusMessage('\u{26A0}\u{FE0F} Enter a valid operator login first'); hdAskOperator(); return; }
         if (!isMonitoring) {
             isMonitoring = true;
             sessionCounters = { totalDisconnected: 0, totalMovedToAvailable: 0, totalFailed: 0, totalManagerAlerts: 0, totalTeamAlerts: 0, totalUnconfirmed: 0 };
             disconnectionLog = [];
             sessionLogSent = false;
             cycleCount = 0;
-            onContactLastAlert = {};   // v0.9.3.18
-            emailLongLastAlert = {};   // v0.9.3.18
+            unlockQueue = []; unlockLastTry = {}; unlockColsWarned = false; unlockWarned = {}; unlockWarnQueue = []; unlockNoWorkerLast = {};
+            onContactLastAlert = {};
+            emailLongLastAlert = {};
             addStatusMessage('\u{25B6}\u{FE0F} Monitoring started');
-            if (!autoClickEnabled) setAutoClick(true); // v0.9.3.13: AutoClick ON by default at Start; the user can turn it OFF afterwards
-            if (!debugMode) setDebugMode(true); // v0.9.3.13: Debug ON by default at Start; the user can turn it OFF afterwards
-            // v0.9.3.12: no heartbeat here; cycle 1 writes it (two parallel CREATEs made duplicate rows)
+            if (!autoClickEnabled) setAutoClick(true); if (!unlockEnabled) setUnlockEmail(true); // AutoClick + Unlock Email ON by default at Start; the user can turn them OFF afterwards
+            // no heartbeat here; cycle 1 writes it (two parallel CREATEs made duplicate rows)
             startBtn.disabled = true;
             pauseBtn.disabled = false;
-            // v0.9.3.17: 250 rows before the first cycle, so every agent is on one page
+            // 250 rows before the first cycle, so every agent is on one page
             const myToken = ++_rpStartToken;
             rpSet250Rows().catch(function (e) {
                 reportBg('❌ 250 rows error: ' + (e && e.message ? e.message : e), e);
@@ -3266,7 +3508,7 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
         }
     });
 
-    // ===== v0.9.3.17: 250 ROWS AT START (Table Preferences > "250 rows" > Confirm) =====
+    // ===== 250 ROWS AT START (Table Preferences > "250 rows" > Confirm) =====
     var _rpStartToken = 0;
     var RP_ROWS_LABEL = '250 rows';
     function rpSleep(ms) { return delay(ms); }
@@ -3336,7 +3578,7 @@ function sendMovementLog(agentLogin, fromState, toState, action, team, duration)
     }
 
     pauseBtn.disabled = true;
-    addStatusMessage('v0.9.3.25 Developed by yalnunez');
-    hdIntegrityInit();   // v0.9.3.17
+    addStatusMessage('v' + (typeof GM_info !== 'undefined' ? GM_info.script.version : '?') + ' Developed by yalnunez');
+    hdIntegrityInit();
 
 })();
